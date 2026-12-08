@@ -120,19 +120,19 @@ final class Store extends SQLiteOpenHelper {
     void saveWeight(LocalDate date, double kg, boolean lock) {
         LocalDate today = LocalDate.now();
         if (date.isAfter(today)) throw new IllegalArgumentException("Future weight date");
-        boolean seal = lock || date.equals(today);
         ContentValues values = new ContentValues();
         values.put("day", date.toString());
         values.put("kg", kg);
-        values.put("locked", seal ? 1 : 0);
-        SQLiteDatabase db = getWritableDatabase();
-        db.beginTransaction();
-        try {
-            int updated = seal ? 0 : db.update("weights", values, "day = ? AND locked = 0", new String[]{date.toString()});
-            if (updated == 0) db.insertOrThrow("weights", null, values);
-            db.setTransactionSuccessful();
-        } finally {
-            db.endTransaction();
+        values.put("locked", lock || date.equals(today) ? 1 : 0);
+        getWritableDatabase().insertOrThrow("weights", null, values);
+    }
+
+    void updateWeight(LocalDate date, double kg) {
+        if (date.isAfter(LocalDate.now())) throw new IllegalArgumentException("Future weight date");
+        ContentValues values = new ContentValues();
+        values.put("kg", kg);
+        if (getWritableDatabase().update("weights", values, "day = ?", new String[]{date.toString()}) != 1) {
+            throw new IllegalStateException("Weight is absent");
         }
     }
 

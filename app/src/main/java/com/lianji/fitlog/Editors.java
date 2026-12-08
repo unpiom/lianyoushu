@@ -76,14 +76,6 @@ final class Editors {
     void editWeight(LocalDate date) {
         boolean today = date.equals(LocalDate.now());
         Journal.Weight current = store.weight(date);
-        if (current != null && (current.locked || today)) {
-            Panel locked = new Panel("体重已确认");
-            ui.add(locked.form, ui.text(MainActivity.FULL_DATE.format(date), 14, MUTED, false), 0);
-            ui.add(locked.form, ui.text(MainActivity.kg(current.value) + " kg", 25, GREEN, true), 5);
-            ui.add(locked.actions, ui.primary("完成", locked.dialog::dismiss), 0);
-            locked.show();
-            return;
-        }
         Panel panel = new Panel(current == null ? "记录体重" : "编辑体重");
         LinearLayout dateRow = ui.row();
         dateRow.addView(ui.icon(Icon.CALENDAR, GREEN, 18));
@@ -91,21 +83,24 @@ final class Editors {
         ui.add(panel.form, dateRow, 0);
         EditText weight = input(panel, "例如 72.5", current == null ? "" : MainActivity.kg(current.value), DECIMAL, 6);
         field(panel.form, "体重（kg）", weight, 14);
-        if (current != null) {
+        if (current != null && !today && !current.locked) {
             ui.add(panel.form, ui.button("删除这条记录", WHITE, RED, LINE, () -> confirm("删除体重记录",
                     MainActivity.FULL_DATE.format(date) + "的体重记录将被删除。", "删除", RED,
                     () -> save(panel, () -> store.deleteWeight(date), "体重记录已删除"))), 11);
         }
-        panel.actions(today ? "下一步" : "保存", GREEN, () -> {
+        panel.actions(current == null && today ? "下一步" : "保存", GREEN, () -> {
             Double kg = decimal(weight, panel, "kg");
             if (kg == null) return;
-            if (date.isAfter(LocalDate.now())) {
+            LocalDate currentDate = LocalDate.now();
+            if (date.isAfter(currentDate)) {
                 panel.error("请选择今天或之前的日期。");
                 return;
             }
-            if (today || date.equals(LocalDate.now())) {
+            if (current != null) {
+                save(panel, () -> store.updateWeight(date, kg), "体重已修改");
+            } else if (today || date.equals(currentDate)) {
                 confirm("确认今日体重", MainActivity.FULL_DATE.format(date) + " · " + MainActivity.kg(kg)
-                        + " kg\n确认后将锁定这条体重记录。", "确认记录", GREEN,
+                        + " kg\n确认后可立即到「体重」页的「记录历史」中点「修改」。", "确认记录", GREEN,
                         () -> save(panel, () -> store.saveWeight(date, kg, true), "今日体重已确认"));
             } else {
                 save(panel, () -> store.saveWeight(date, kg, false), "体重已记录");

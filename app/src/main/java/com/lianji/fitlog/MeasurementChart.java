@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.Shader;
 import android.view.MotionEvent;
 import android.view.View;
@@ -20,9 +21,11 @@ final class MeasurementChart<T extends Journal.Measurement> extends View {
     private static final DateTimeFormatter AXIS_DATE = DateTimeFormatter.ofPattern("M/d", Locale.SIMPLIFIED_CHINESE);
     private static final int[] TICKS = {0, 7, 14, 21, 29};
     private static final int LOW_POINT_BLUE = 0xff3470b5;
+    private static final int EXTREMUM_TEXT_SP = 11;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path line = new Path();
     private final Path area = new Path();
+    private final Rect labelBounds = new Rect();
     private final Ui ui;
     private final List<T> data;
     private final LocalDate start;
@@ -34,6 +37,9 @@ final class MeasurementChart<T extends Journal.Measurement> extends View {
     private final int gridIntervals;
     private final Journal.Measurement minimum;
     private final Journal.Measurement maximum;
+    private final String highestLabel;
+    private final String lowestLabel;
+    private final int extremumLabelHeight;
     private int selected = -1;
     private float left;
     private float right;
@@ -59,6 +65,10 @@ final class MeasurementChart<T extends Journal.Measurement> extends View {
         }
         minimum = markExtremes ? lowest : null;
         maximum = markExtremes ? highest : null;
+        highestLabel = maximum == null ? "" : "最高：" + MainActivity.kg(maximum.value) + " ·";
+        lowestLabel = minimum == null ? "" : "最低：" + MainActivity.kg(minimum.value) + " ·";
+        paint.setTextSize(ui.sp(EXTREMUM_TEXT_SP));
+        extremumLabelHeight = maximum == null ? 0 : Math.max(textHeight(highestLabel), textHeight(lowestLabel)) + ui.dp(8);
         if (lowest == null) {
             low = 0;
             high = 1;
@@ -79,13 +89,17 @@ final class MeasurementChart<T extends Journal.Measurement> extends View {
         }
     }
 
+    int heightWithLabels(int baseHeightDp) {
+        return ui.dp(baseHeightDp) + 2 * extremumLabelHeight;
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         paint.setTextSize(ui.sp(10));
         left = data.isEmpty() ? ui.dp(7) : Math.max(ui.dp(32), paint.measureText(tickLabel(high)) + ui.dp(8));
         right = getWidth() - ui.dp(8);
-        top = ui.dp(12);
-        bottom = getHeight() - ui.dp(25);
+        top = ui.dp(12) + extremumLabelHeight;
+        bottom = getHeight() - ui.dp(25) - extremumLabelHeight;
         if (right <= left || bottom <= top) return;
 
         for (int i = 0; i <= gridIntervals; i++) {
@@ -143,6 +157,8 @@ final class MeasurementChart<T extends Journal.Measurement> extends View {
         if (maximum != null) {
             drawExtremum(canvas, maximum, Ui.RED, maximum == minimum);
             if (maximum != minimum) drawExtremum(canvas, minimum, LOW_POINT_BLUE, false);
+            drawExtremumLabel(canvas, maximum, highestLabel, Ui.RED, true);
+            drawExtremumLabel(canvas, minimum, lowestLabel, LOW_POINT_BLUE, false);
         }
     }
 
@@ -158,6 +174,27 @@ final class MeasurementChart<T extends Journal.Measurement> extends View {
             paint.setColor(LOW_POINT_BLUE);
             canvas.drawArc(x - radius, y - radius, x + radius, y + radius, -90, 180, true, paint);
         }
+    }
+
+    private int textHeight(String text) {
+        paint.getTextBounds(text, 0, text.length(), labelBounds);
+        return labelBounds.height();
+    }
+
+    private void drawExtremumLabel(Canvas canvas, Journal.Measurement point, String label, int color, boolean above) {
+        paint.setTextSize(ui.sp(EXTREMUM_TEXT_SP));
+        paint.setColor(color);
+        paint.setTextAlign(Paint.Align.LEFT);
+        float width = paint.measureText(label);
+        if (width > right - left) {
+            paint.setTextScaleX((right - left) / width);
+            width = right - left;
+        }
+        float labelLeft = Math.max(left, Math.min(x(point) - width / 2, right - width));
+        paint.getTextBounds(label, 0, label.length(), labelBounds);
+        float labelBaseline = above ? top - ui.dp(7) - labelBounds.bottom : bottom + ui.dp(7) - labelBounds.top;
+        canvas.drawText(label, labelLeft, labelBaseline, paint);
+        paint.setTextScaleX(1);
     }
 
     private static double gridStep(double approximate) {
@@ -210,9 +247,9 @@ final class MeasurementChart<T extends Journal.Measurement> extends View {
 
     private void describeSelection() {
         Journal.Measurement point = data.get(selected);
-        String extremum = point == maximum ? (point == minimum ? "，最高及最低" : "，最高")
-                : point == minimum ? "，最低" : "";
+        String extremes = maximum == null ? "" : "，最高 " + MainActivity.kg(maximum.value) + " " + unit
+                + "，最低 " + MainActivity.kg(minimum.value) + " " + unit;
         setContentDescription("近 30 天" + metric + "曲线，当前为 " + AXIS_DATE.format(point.date)
-                + "，" + MainActivity.kg(point.value) + " " + unit + extremum);
+                + "，" + MainActivity.kg(point.value) + " " + unit + extremes);
     }
 }

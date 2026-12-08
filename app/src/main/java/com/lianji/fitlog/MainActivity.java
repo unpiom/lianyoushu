@@ -474,14 +474,14 @@ public final class MainActivity extends Activity {
             showChartValue(selection, recent.get(recent.size() - 1));
             ui.add(chartCard, selection, 7);
         }
-        chartArea.addView(new MeasurementChart<>(this, today, recent, "体重", "公斤", true,
-                        value -> showChartValue(selection, value)),
-                new FrameLayout.LayoutParams(MATCH, MATCH));
+        MeasurementChart<Journal.Weight> chart = new MeasurementChart<>(this, today, recent, "体重", "公斤",
+                true, value -> showChartValue(selection, value));
+        chartArea.addView(chart, new FrameLayout.LayoutParams(MATCH, MATCH));
         if (recent.isEmpty()) {
             TextView empty = ui.pill("记录体重后生成曲线", BACKGROUND, MUTED);
             chartArea.addView(empty, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
         }
-        LinearLayout.LayoutParams chartParams = new LinearLayout.LayoutParams(MATCH, ui.dp(164));
+        LinearLayout.LayoutParams chartParams = new LinearLayout.LayoutParams(MATCH, chart.heightWithLabels(164));
         chartParams.topMargin = ui.dp(5);
         chartCard.addView(chartArea, chartParams);
         ui.divider(chartCard, 7);
@@ -501,19 +501,26 @@ public final class MainActivity extends Activity {
             boolean editable = canEdit(weight);
             LinearLayout row = ui.row();
             row.setMinimumHeight(ui.dp(48));
-            TextView date = ui.text(FULL_DATE.format(weight.date), 14, TEXT, false);
+            String dateLabel = FULL_DATE.format(weight.date);
+            TextView date = ui.text(dateLabel, 14, TEXT, false);
             date.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             ui.weighted(row, date, 1, 0);
-            TextView value = ui.text(kg(weight.value) + " kg", 15, editable ? GREEN : TEXT, true);
-            value.setContentDescription(FULL_DATE.format(weight.date) + "，" + kg(weight.value) + " 公斤"
-                    + (editable ? "" : "，已确认"));
-            if (editable) {
-                ui.padding(value, 8, 8, 0, 8);
-                ui.editNumber(value, "编辑体重", () -> editors.editWeight(weight.date));
-            }
+            String kgLabel = kg(weight.value);
+            TextView value = ui.text(kgLabel + " kg", 15, editable ? GREEN : TEXT, true);
+            value.setContentDescription(dateLabel + "，" + kgLabel + " 公斤"
+                    + (weight.locked ? "，已确认" : ""));
             row.addView(value);
-            if (i < weights.size() - 1) ui.divider(history, 0);
-            ui.add(history, row, 0);
+            if (editable) {
+                Runnable edit = () -> editors.editWeight(weight.date);
+                ui.padding(value, 8, 8, 8, 8);
+                ui.editNumber(value, "修改体重", edit);
+                Button modify = ui.secondary("修改", edit);
+                modify.setContentDescription("修改" + dateLabel + "的体重");
+                row.addView(modify);
+            }
+            boolean first = i == weights.size() - 1;
+            if (!first) ui.divider(history, 4);
+            ui.add(history, row, first ? 0 : 4);
         }
         if (weights.size() > historyLimit) ui.add(history, ui.secondary("查看更早记录", () -> {
             historyLimit += 12;
@@ -523,13 +530,14 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canEdit(Journal.Weight weight) {
-        return !weight.locked && weight.date.isBefore(today);
+        return !weight.date.isAfter(today);
     }
 
     private void showChartValue(TextView label, Journal.Weight weight) {
+        boolean editable = canEdit(weight);
         label.setText(HEADER_DATE.format(weight.date) + "  ·  " + kg(weight.value) + " kg");
-        label.setTextColor(canEdit(weight) ? GREEN : MUTED);
-        ui.editNumber(label, "编辑体重", canEdit(weight) ? () -> editors.editWeight(weight.date) : null);
+        label.setTextColor(editable ? GREEN : MUTED);
+        ui.editNumber(label, "编辑体重", editable ? () -> editors.editWeight(weight.date) : null);
     }
 
     private void showTraining(LinearLayout page, List<Journal.Session> checkIns) {
