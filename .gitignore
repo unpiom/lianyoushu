@@ -1,2 +1,8 @@
 /.build/
 /*.apk
+.gradle/
+local.properties
+*.p12
+*.jks
+*.keystore
+password.txt

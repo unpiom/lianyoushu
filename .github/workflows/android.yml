@@ -1,0 +1,30 @@
+name: Android
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android 35
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.1"
+      - name: Test, lint and assemble without release credentials
+        run: ./gradlew --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+      - name: Check packaged example plan
+        run: |
+          set -eo pipefail
+          unzip -p .build/gradle-app/outputs/apk/release/app-release-unsigned.apk assets/example-plan.json | cmp app/src/main/assets/example-plan.json -
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-reports
+          path: .build/gradle-app/reports/

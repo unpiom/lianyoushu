@@ -2,6 +2,7 @@
     [string]$JavaHome = $env:JAVA_HOME,
     [string]$AndroidSdk = $env:ANDROID_HOME,
     [string]$Gradle,
+    [string]$SigningDir = $env:LIANYOUSHU_SIGNING_DIR,
     [switch]$Offline,
     [string]$OutputApk
 )
@@ -17,11 +18,18 @@ if (!$JavaHome) {
 }
 if (!$AndroidSdk) { $AndroidSdk = Join-Path $build 'sdk' }
 if (!$JavaHome) { throw 'Set JAVA_HOME or pass -JavaHome with a JDK 17+ installation.' }
-if (!$Gradle) {
-    $Gradle = Join-Path $build 'tooling\gradle-8.11.1\bin\gradle.bat'
-    if (!(Test-Path -LiteralPath $Gradle)) { $Gradle = (Get-Command gradle.bat -ErrorAction SilentlyContinue).Source }
+if (!$Gradle) { $Gradle = Join-Path $project 'gradlew.bat' }
+if (!$SigningDir) { $SigningDir = Join-Path $env:LOCALAPPDATA 'LianYouShu\signing' }
+$signing = (Get-Item -LiteralPath $SigningDir).FullName
+if (($signing + '\').StartsWith($project + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Release signing material must be stored outside the project.'
 }
-if (!$Gradle) { throw 'Install Gradle 8.11.1 or pass -Gradle with the path to gradle.bat.' }
+$key = Join-Path $signing 'lianji.p12'
+$passwordFile = Join-Path $signing 'password.txt'
+foreach ($file in @($key, $passwordFile)) {
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release signing input: $file" }
+}
+$expected = 'e556a1b2c053aea4f1711067deee5f9466a1ec9c2fccf55d877e9d5db431aa41'
 $androidJar = Join-Path $AndroidSdk 'platforms\android-35\android.jar'
 if (!(Test-Path -LiteralPath $androidJar)) { throw 'Install the Android 35 platform into the SDK.' }
 $tools = Join-Path $AndroidSdk 'build-tools\35.0.1'
@@ -34,10 +42,10 @@ function Invoke-BuildTool([string]$Program, [string[]]$Arguments) {
 }
 
 $java = Join-Path $JavaHome 'bin\java.exe'
-$keytool = Join-Path $JavaHome 'bin\keytool.exe'
 $zipalign = Join-Path $tools 'zipalign.exe'
 $apksigner = Join-Path $tools 'lib\apksigner.jar'
 
+$previousGradleHome = $env:GRADLE_USER_HOME
 $previousJavaHome = $env:JAVA_HOME
 $previousAndroidHome = $env:ANDROID_HOME
 $previousSdkRoot = $env:ANDROID_SDK_ROOT
@@ -52,6 +60,7 @@ $target = if ($OutputApk) {
 }
 
 try {
+    $env:GRADLE_USER_HOME = Join-Path $build 'gradle-user'
     $env:JAVA_HOME = $JavaHome
     $env:ANDROID_HOME = $AndroidSdk
     $env:ANDROID_SDK_ROOT = $AndroidSdk
@@ -67,33 +76,20 @@ try {
         $signingInput = $aligned
     }
 
-    $signing = (New-Item -ItemType Directory -Path (Join-Path $build 'signing') -Force).FullName
-    $key = Join-Path $signing 'lianji.p12'
-    $passwordFile = Join-Path $signing 'password.txt'
-    if (!(Test-Path -LiteralPath $key)) {
-        if (!(Test-Path -LiteralPath $passwordFile)) {
-            $secret = [byte[]]::new(24)
-            $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-            try {
-                $generator.GetBytes($secret)
-            } finally {
-                $generator.Dispose()
-            }
-            $password = [BitConverter]::ToString($secret).Replace('-', '')
-            [IO.File]::WriteAllText($passwordFile, $password, [Text.Encoding]::ASCII)
-        }
-        Invoke-BuildTool $keytool @('-genkeypair','-alias','lianji','-keystore',$key,'-storetype','PKCS12',
-            '-storepass:file',$passwordFile,'-keyalg','RSA','-keysize','3072','-validity','10000',
-            '-dname','CN=Lianji App','-noprompt')
-    }
-    if (!(Test-Path -LiteralPath $passwordFile)) { throw 'The signing keystore requires its original password.txt.' }
     Invoke-BuildTool $java @('-jar',$apksigner,'sign','--ks',$key,'--ks-key-alias','lianji',
         '--ks-pass',"file:$passwordFile",'--v4-signing-enabled','false','--out',$signed,$signingInput)
-    Invoke-BuildTool $java @('-jar',$apksigner,'verify','--verbose',$signed)
+    $report = & $java -jar $apksigner verify --verbose --print-certs $signed
+    if ($LASTEXITCODE -ne 0) { throw 'APK verification failed.' }
+    $digests = @($report | Select-String '^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$')
+    if ($digests.Count -ne 1 -or $digests[0].Matches[0].Groups[1].Value -ne $expected) {
+        throw 'Release certificate mismatch. Output was not replaced.'
+    }
+    Write-Output "Verified release certificate SHA-256: $expected"
     Invoke-BuildTool $zipalign @('-c','-P','16','4',$signed)
     Copy-Item -LiteralPath $signed -Destination $target -Force
     Get-Item -LiteralPath $target | Select-Object FullName,Length
 } finally {
+    $env:GRADLE_USER_HOME = $previousGradleHome
     $env:JAVA_HOME = $previousJavaHome
     $env:ANDROID_HOME = $previousAndroidHome
     $env:ANDROID_SDK_ROOT = $previousSdkRoot
