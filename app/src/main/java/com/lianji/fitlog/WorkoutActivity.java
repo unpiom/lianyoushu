@@ -9,7 +9,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
@@ -22,7 +21,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -42,7 +40,12 @@ public final class WorkoutActivity extends Activity {
         }
     };
     private Ui ui;
-    private Store store;
+    private JournalTasks tasks;
+    private LocalDate date;
+    private long planId;
+    private int savedExercise = -1;
+    private int resumeId;
+    private boolean ready;
     private Journal.WorkoutDraft draft;
     private int exerciseIndex;
     private LinearLayout exerciseCard;
@@ -53,56 +56,65 @@ public final class WorkoutActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        store = new Store(this);
+        tasks = new JournalTasks(this);
         String day = getIntent().getStringExtra(DATE);
-        if (day != null) draft = store.draft(LocalDate.parse(day), getIntent().getLongExtra(PLAN, 0));
-        if (draft == null) {
+        if (day == null) {
             finish();
             return;
         }
-        exerciseIndex = defaultExercise(draft);
-        if (!draft.setRunning() && state != null) {
-            int savedExercise = state.getInt("exercise", exerciseIndex);
-            if (savedExercise >= 0 && savedExercise < draft.plan.exercises.size()) exerciseIndex = savedExercise;
-        }
+        date = LocalDate.parse(day);
+        planId = getIntent().getLongExtra(PLAN, 0);
+        if (state != null) savedExercise = state.getInt("exercise", -1);
         ui = new Ui(this);
         Ui.configureWindow(getWindow());
-        render(0);
     }
 
     @Override protected void onResume() {
         super.onResume();
         DesktopBallService.hideForApp();
-        if (draft == null) return;
-        Journal.WorkoutDraft latest = store.draft(draft.date, draft.plan.id);
-        if (latest == null) {
-            finish();
-            return;
-        }
-        boolean timerChanged = latest.setStartedAt != draft.setStartedAt || latest.activeExerciseIndex != draft.activeExerciseIndex
-                || latest.restUntil != draft.restUntil || latest.restSeconds != draft.restSeconds
-                || latest.sets.size() != draft.sets.size();
-        draft = latest;
-        if (timerChanged) {
-            exerciseIndex = defaultExercise(draft);
-            render(scroll.getScrollY());
-        }
-        handler.post(tick);
+        if (date == null) return;
+        int request = ++resumeId;
+        tasks.read(store -> store.draft(date, planId), latest -> {
+            if (request != resumeId) return;
+            if (latest == null) {
+                finish();
+                return;
+            }
+            boolean first = draft == null;
+            boolean changed = first || latest.startedAt != draft.startedAt || latest.clock.boot != draft.clock.boot
+                    || latest.setStartedAt != draft.setStartedAt
+                    || latest.activeExerciseIndex != draft.activeExerciseIndex || latest.restUntil != draft.restUntil
+                    || latest.restSeconds != draft.restSeconds || latest.sets.size() != draft.sets.size();
+            if (changed) draft = latest;
+            ready = true;
+            if (changed) {
+                exerciseIndex = defaultExercise(draft);
+                if (first && !draft.setRunning() && savedExercise >= 0 && savedExercise < draft.plan.exercises.size()) {
+                    exerciseIndex = savedExercise;
+                }
+                render(first ? 0 : scroll.getScrollY());
+            }
+            handler.post(tick);
+        }, () -> {
+            if (request == resumeId) finish();
+        });
     }
 
     @Override protected void onPause() {
         handler.removeCallbacks(tick);
-        if (draft != null) write(() -> store.checkpoint(draft));
+        resumeId++;
+        ready = false;
+        if (draft != null) tasks.checkpoint(draft);
         super.onPause();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
-        state.putInt("exercise", exerciseIndex);
+        state.putInt("exercise", draft == null ? savedExercise : exerciseIndex);
         super.onSaveInstanceState(state);
     }
 
     @Override protected void onDestroy() {
-        store.close();
+        tasks.close();
         super.onDestroy();
     }
 
@@ -259,11 +271,16 @@ public final class WorkoutActivity extends Activity {
         heading.addView(ui.pill(groups, TINT, GREEN));
         ui.add(exerciseCard, heading, draft.plan.exercises.size() > 1 ? 9 : 0);
 
-        List<Journal.SetLog> previous = store.previousSets(exercise.name, draft.date);
-        if (!previous.isEmpty()) {
-            int next = Math.min(completed, previous.size() - 1);
-            ui.add(exerciseCard, ui.text("上次第 " + (next + 1) + " 组  " + setSummary(previous.get(next)), 14, MUTED, false), 7);
-        }
+        TextView previousSet = ui.text("", 14, MUTED, false);
+        previousSet.setVisibility(View.GONE);
+        ui.add(exerciseCard, previousSet, 7);
+        tasks.read(store -> store.previousSets(exercise.name, date), previous -> {
+            if (!previous.isEmpty() && previousSet.isAttachedToWindow()) {
+                int next = Math.min(completed, previous.size() - 1);
+                previousSet.setText(getString(R.string.previous_set, next + 1, setSummary(previous.get(next))));
+                previousSet.setVisibility(View.VISIBLE);
+            }
+        }, () -> {});
         if (!draft.hasSetRemaining(exerciseIndex)) {
             ui.add(exerciseCard, ui.text("该动作已完成。", 14, GREEN, true), 9);
             int pending = firstIncomplete(draft);
@@ -360,11 +377,11 @@ public final class WorkoutActivity extends Activity {
 
     private boolean save(Journal.WorkoutDraft update, int selection) {
         if (update == draft) return true;
-        if (!write(() -> store.saveDraft(update))) return false;
-        draft = update;
-        exerciseIndex = selection;
-        render(scroll.getScrollY());
-        return true;
+        return ready && tasks.write(store -> store.saveDraft(update), () -> {
+            draft = update;
+            exerciseIndex = selection;
+            render(scroll.getScrollY());
+        });
     }
 
     private void undoSet() {
@@ -373,13 +390,15 @@ public final class WorkoutActivity extends Activity {
     }
 
     private void confirmDiscard() {
+        Journal.WorkoutDraft current = draft;
         new AlertDialog.Builder(this).setTitle("放弃本次训练？").setMessage("本次计时和已录入的组数将被清除。")
                 .setNegativeButton("取消", null).setPositiveButton("放弃", (dialog, which) -> {
-                    if (write(() -> store.discardDraft(draft))) finish();
+                    if (ready && draft == current) tasks.write(store -> store.discardDraft(current), this::finish);
                 }).show();
     }
 
     private void confirmFinish() {
+        Journal.WorkoutDraft current = draft;
         long measured = draft.elapsedSeconds(SystemClock.elapsedRealtime());
         hideKeyboard();
         LinearLayout body = ui.column();
@@ -410,10 +429,15 @@ public final class WorkoutActivity extends Activity {
                 seconds = minutes * 60L;
             }
             long duration = seconds;
-            if (!write(() -> store.finishWorkout(draft, duration))) return;
-            dialog.dismiss();
-            setResult(RESULT_OK, new Intent().putExtra(DATE, draft.date.toString()).putExtra(TEMPORARY, draft.plan.temporary));
-            finish();
+            if (!ready || current != draft) {
+                dialog.dismiss();
+                return;
+            }
+            tasks.write(store -> store.finishWorkout(current, duration), () -> {
+                dialog.dismiss();
+                setResult(RESULT_OK, new Intent().putExtra(DATE, date.toString()).putExtra(TEMPORARY, current.plan.temporary));
+                finish();
+            });
         });
     }
 
@@ -421,17 +445,6 @@ public final class WorkoutActivity extends Activity {
         View focused = getCurrentFocus();
         InputMethodManager keyboard = getSystemService(InputMethodManager.class);
         if (focused != null && keyboard != null) keyboard.hideSoftInputFromWindow(focused.getWindowToken(), 0);
-    }
-
-    private boolean write(Runnable action) {
-        try {
-            action.run();
-            return true;
-        } catch (RuntimeException error) {
-            Log.e("Lianji", "Unable to save workout", error);
-            Toast.makeText(this, "训练记录保存失败，请稍后重试。", Toast.LENGTH_LONG).show();
-            return false;
-        }
     }
 
     static String setSummary(Journal.SetLog set) {

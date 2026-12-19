@@ -70,7 +70,8 @@ public class BackupUiTest {
         return ((TextView) dialog.findViewById(android.R.id.message)).getText().toString();
     }
 
-    private static void click(MainActivity activity, String label) {
+    private static void click(MainActivity activity, String label) throws InterruptedException {
+        AsyncUiTest.awaitText(activity, label);
         ArrayList<View> matches = new ArrayList<>();
         activity.getWindow().getDecorView().findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT);
         for (View view : matches) {

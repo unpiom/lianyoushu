@@ -44,12 +44,12 @@ final class Editors {
     private static final int INTEGER = InputType.TYPE_CLASS_NUMBER;
     private final MainActivity activity;
     private final Ui ui;
-    private final Store store;
+    private final JournalTasks tasks;
 
-    Editors(MainActivity activity, Ui ui, Store store) {
+    Editors(MainActivity activity, Ui ui, JournalTasks tasks) {
         this.activity = activity;
         this.ui = ui;
-        this.store = store;
+        this.tasks = tasks;
     }
 
     void pickWeightDate() {
@@ -76,8 +76,11 @@ final class Editors {
     }
 
     void editWeight(LocalDate date) {
+        tasks.read(db -> db.weight(date), current -> showWeight(date, current), () -> {});
+    }
+
+    private void showWeight(LocalDate date, Journal.Weight current) {
         boolean today = date.equals(LocalDate.now());
-        Journal.Weight current = store.weight(date);
         Panel panel = new Panel(current == null ? "记录体重" : "编辑体重");
         LinearLayout dateRow = ui.row();
         dateRow.addView(ui.icon(Icon.CALENDAR, GREEN, 18));
@@ -88,7 +91,7 @@ final class Editors {
         if (current != null && !today && !current.locked) {
             ui.add(panel.form, ui.button("删除这条记录", WHITE, RED, LINE, () -> confirm("删除体重记录",
                     MainActivity.FULL_DATE.format(date) + "的体重记录将被删除。", "删除", RED,
-                    () -> save(panel, () -> store.deleteWeight(date), "体重记录已删除"))), 11);
+                    () -> save(panel, store -> store.deleteWeight(date), "体重记录已删除"))), 11);
         }
         panel.actions(current == null && today ? "下一步" : "保存", GREEN, () -> {
             Double kg = decimal(weight, panel, "kg");
@@ -99,20 +102,23 @@ final class Editors {
                 return;
             }
             if (current != null) {
-                save(panel, () -> store.updateWeight(date, kg), "体重已修改");
+                save(panel, store -> store.updateWeight(date, kg), "体重已修改");
             } else if (today || date.equals(currentDate)) {
                 confirm("确认今日体重", MainActivity.FULL_DATE.format(date) + " · " + MainActivity.kg(kg)
                         + " kg\n确认后可立即到「体重」页的「记录历史」中点「修改」。", "确认记录", GREEN,
-                        () -> save(panel, () -> store.saveWeight(date, kg, true), "今日体重已确认"));
+                        () -> save(panel, store -> store.saveWeight(date, kg, true), "今日体重已确认"));
             } else {
-                save(panel, () -> store.saveWeight(date, kg, false), "体重已记录");
+                save(panel, store -> store.saveWeight(date, kg, false), "体重已记录");
             }
         });
         panel.show(current == null ? null : weight);
     }
 
     void editGoal() {
-        Journal.Goal current = store.goal();
+        tasks.read(Store::goal, this::showGoal, () -> {});
+    }
+
+    private void showGoal(Journal.Goal current) {
         Panel panel = new Panel(current == null ? "设置目标体重" : "编辑目标体重");
         EditText weight = input(panel, "例如 68.0", current == null ? "" : MainActivity.kg(current.kg), DECIMAL, 6);
         field(panel.form, "目标体重（kg）", weight, 0);
@@ -127,7 +133,7 @@ final class Editors {
         if (current != null) {
             ui.add(panel.form, ui.button("移除目标", WHITE, RED, LINE, () -> confirm("移除目标体重",
                     "移除目标后将关闭达标预测。", "移除", RED,
-                    () -> save(panel, store::deleteGoal, "目标已移除"))), 11);
+                    () -> save(panel, Store::deleteGoal, "目标已移除"))), 11);
         }
         panel.actions("保存", GREEN, () -> {
             Double kg = decimal(weight, panel, "kg");
@@ -137,7 +143,7 @@ final class Editors {
                 return;
             }
             Journal.Direction direction = gain.isChecked() ? Journal.Direction.GAIN : Journal.Direction.LOSS;
-            save(panel, () -> store.saveGoal(new Journal.Goal(kg, direction)), "目标已保存");
+            save(panel, store -> store.saveGoal(new Journal.Goal(kg, direction)), "目标已保存");
         });
         panel.show(current != null && current.direction == Journal.Direction.UNSET ? null : weight);
     }
@@ -153,17 +159,20 @@ final class Editors {
     }
 
     void editWaist(LocalDate date) {
-        Double current = store.waist(date);
+        tasks.read(db -> db.waist(date), current -> showWaist(date, current), () -> {});
+    }
+
+    private void showWaist(LocalDate date, Double current) {
         Panel panel = new Panel(current == null ? "记录腰围" : "编辑腰围");
         ui.add(panel.form, ui.text(MainActivity.FULL_DATE.format(date), 14, MUTED, false), 0);
         EditText value = input(panel, "例如 80.5", current == null ? "" : MainActivity.kg(current), DECIMAL, 6);
         field(panel.form, "腰围（cm）", value, 10);
         if (current != null) ui.add(panel.form, ui.button("删除腰围记录", WHITE, RED, LINE, () -> confirm("删除腰围记录",
                 MainActivity.FULL_DATE.format(date) + "的腰围记录将被删除。", "删除", RED,
-                () -> save(panel, () -> store.deleteWaist(date), "腰围记录已删除"))), 11);
+                () -> save(panel, store -> store.deleteWaist(date), "腰围记录已删除"))), 11);
         panel.actions("保存", GREEN, () -> {
             Double cm = decimal(value, panel, "cm");
-            if (cm != null && !date.isAfter(LocalDate.now())) save(panel, () -> store.saveWaist(date, cm), "腰围已记录");
+            if (cm != null && !date.isAfter(LocalDate.now())) save(panel, store -> store.saveWaist(date, cm), "腰围已记录");
         });
         panel.show(current == null ? null : value);
     }
@@ -181,9 +190,11 @@ final class Editors {
                 panel.error("请输入 1 至 1440 分钟。");
             } else if (session.date.isAfter(LocalDate.now())) {
                 panel.error("训练日期尚未到来。");
-            } else if (activity.write(() -> store.checkIn(session, hasMinutes ? duration * 60L : null))) {
-                panel.dialog.dismiss();
-                activity.trainingSaved(session.date);
+            } else {
+                tasks.write(store -> store.checkIn(session, hasMinutes ? duration * 60L : null), () -> {
+                    panel.dialog.dismiss();
+                    activity.trainingSaved(session.date);
+                });
             }
         });
         panel.show();
@@ -241,7 +252,7 @@ final class Editors {
         if (plan != null) {
             ui.add(panel.form, ui.button("删除计划", WHITE, RED, LINE, () -> confirm("删除训练计划",
                     "从今天起停止安排这项训练。以往排期、打卡和训练草稿会保留。", "删除", RED,
-                    () -> save(panel, () -> store.deletePlan(plan.id), "计划已删除"))), 11);
+                    () -> save(panel, store -> store.deletePlan(plan.id), "计划已删除"))), 11);
         }
         panel.actions("保存计划", GREEN, () -> {
             panel.error("");
@@ -286,7 +297,7 @@ final class Editors {
                 exercises.add(new Journal.Exercise(exercise, sets));
             }
             Journal.Plan updated = new Journal.Plan(plan == null ? 0 : plan.id, title, mask, duration, exercises);
-            save(panel, () -> store.savePlan(updated), "训练计划已保存");
+            save(panel, store -> store.savePlan(updated), "训练计划已保存");
         });
         EditText focus = numberField == PLAN_MINUTES ? minutes : null;
         if (numberField >= 0) focus = fields.get(numberField).sets;
@@ -296,12 +307,10 @@ final class Editors {
     void resetPlans() {
         confirm("重置训练计划",
                 "从今天起用内置计划替换当前每周计划。\n以往排期、打卡和训练草稿会保留。",
-                "确认重置", RED, () -> {
-                    if (!activity.write(store::resetPlans)) return false;
+                "确认重置", RED, () -> tasks.write(Store::resetPlans, () -> {
                     activity.refresh();
                     Toast.makeText(activity, "已恢复内置训练计划", Toast.LENGTH_SHORT).show();
-                    return true;
-                });
+                }));
     }
 
     void openTemporaryWorkout() {
@@ -309,19 +318,26 @@ final class Editors {
     }
 
     private void openTemporaryWorkout(Panel planEditor) {
+        tasks.read(Store::temporaryNames, names -> {
+            if (planEditor == null || planEditor.dialog.isShowing()) showTemporaryWorkout(planEditor, names);
+        }, () -> {});
+    }
+
+    private void showTemporaryWorkout(Panel planEditor, List<String> names) {
         Panel panel = new Panel("临时训练");
         EditText name = input(panel, "例如 俯卧撑", "", InputType.TYPE_CLASS_TEXT, 40);
         field(panel.form, "训练名称", name, 0);
         LinearLayout history = ui.column();
-        List<String> names = store.temporaryNames();
         showTemporaryNames(history, name, names);
         ui.add(panel.form, history, 0);
         Runnable start = () -> {
             if (!panel.dialog.isShowing()) return;
             String title = requiredName(panel, name);
-            if (title == null || !activity.startTemporaryWorkout(title)) return;
-            panel.dialog.dismiss();
-            if (planEditor != null) planEditor.dialog.dismiss();
+            if (title == null) return;
+            activity.startTemporaryWorkout(title, () -> {
+                panel.dialog.dismiss();
+                if (planEditor != null) planEditor.dialog.dismiss();
+            });
         };
         name.setImeOptions(EditorInfo.IME_ACTION_GO);
         name.setOnEditorActionListener((view, action, event) -> {
@@ -348,7 +364,7 @@ final class Editors {
             ui.weighted(row, fill, 1, 0);
             Button edit = ui.button("编辑", BACKGROUND, MUTED, LINE, () -> editTemporaryName(name, updated -> {
                 if (field.getText().toString().trim().equals(name)) field.setText(updated);
-                showTemporaryNames(history, field, store.temporaryNames());
+                tasks.read(Store::temporaryNames, updatedNames -> showTemporaryNames(history, field, updatedNames), () -> {});
             }));
             edit.setContentDescription("编辑常用训练名称 " + name);
             LinearLayout.LayoutParams editSize = new LinearLayout.LayoutParams(WRAP, WRAP);
@@ -363,15 +379,18 @@ final class Editors {
         EditText name = input(panel, "例如 俯卧撑", original, InputType.TYPE_CLASS_TEXT, 40);
         field(panel.form, "训练名称", name, 0);
         ui.add(panel.form, ui.button("移除名称", WHITE, RED, LINE, () -> {
-            if (!activity.write(() -> store.deleteTemporaryName(original))) return;
-            panel.dialog.dismiss();
-            onChange.accept("");
+            tasks.write(store -> store.deleteTemporaryName(original), () -> {
+                panel.dialog.dismiss();
+                onChange.accept("");
+            });
         }), 9);
         panel.actions("保存", GREEN, () -> {
             String title = requiredName(panel, name);
-            if (title == null || !activity.write(() -> store.renameTemporaryName(original, title))) return;
-            panel.dialog.dismiss();
-            onChange.accept(title);
+            if (title == null) return;
+            tasks.write(store -> store.renameTemporaryName(original, title), () -> {
+                panel.dialog.dismiss();
+                onChange.accept(title);
+            });
         });
         panel.show(name);
     }
@@ -458,12 +477,12 @@ final class Editors {
         dialog.show();
     }
 
-    private boolean save(Panel panel, Runnable write, String status) {
-        if (!activity.write(write)) return false;
-        panel.dialog.dismiss();
-        activity.refresh();
-        Toast.makeText(activity, status, Toast.LENGTH_SHORT).show();
-        return true;
+    private boolean save(Panel panel, Consumer<Store> write, String status) {
+        return tasks.write(write, () -> {
+            panel.dialog.dismiss();
+            activity.refresh();
+            Toast.makeText(activity, status, Toast.LENGTH_SHORT).show();
+        });
     }
 
     private Double decimal(EditText value, Panel panel, String unit) {

@@ -351,10 +351,30 @@ final class Journal {
     }
 
     static Forecast forecast(List<Weight> weights, LocalDate today, Goal goal, LocalDate requestedDeadline) {
-        long requestedDays = ChronoUnit.DAYS.between(today, requestedDeadline);
-        if (requestedDays < 0 || requestedDays > MAX_FORECAST_DAYS) {
-            throw new IllegalArgumentException("Deadline outside forecast horizon");
+        return distribution(weights, today, goal).at(today, requestedDeadline);
+    }
+
+    static final class Distribution {
+        private final Forecast summary;
+        private final double[] probabilities;
+
+        Distribution(Forecast summary, double[] probabilities) {
+            this.summary = summary;
+            this.probabilities = probabilities;
         }
+
+        Forecast at(LocalDate today, LocalDate requestedDeadline) {
+            long days = ChronoUnit.DAYS.between(today, requestedDeadline);
+            if (days < 0 || days > MAX_FORECAST_DAYS) {
+                throw new IllegalArgumentException("Deadline outside forecast horizon");
+            }
+            int index = (int) Math.min(days, summary.maxDays);
+            return new Forecast(summary.status, summary.records, summary.span, summary.kgPerWeek, summary.date,
+                    probabilities == null ? Double.NaN : probabilities[index], summary.maxDays, today.plusDays(index));
+        }
+    }
+
+    static Distribution distribution(List<Weight> weights, LocalDate today, Goal goal) {
         List<Weight> sample = between(weights, today.minusDays(FORECAST_WINDOW_DAYS - 1), today);
         sample.sort(Comparator.comparing(weight -> weight.date));
         int count = sample.size();
@@ -362,19 +382,17 @@ final class Journal {
         LocalDate lastDay = count == 0 ? today : sample.get(count - 1).date;
         long span = ChronoUnit.DAYS.between(start, lastDay);
         int maxDays = forecastLimit(span);
-        int deadlineDay = (int) Math.min(requestedDays, maxDays);
-        LocalDate deadline = today.plusDays(deadlineDay);
         if (goal.direction == Direction.UNSET) {
-            return new Forecast(ForecastStatus.NEEDS_DIRECTION, count, span, 0, null, maxDays, deadline);
+            return new Distribution(new Forecast(ForecastStatus.NEEDS_DIRECTION, count, span, 0, null, maxDays, today), null);
         }
         if (count > 0 && goal.gap(sample.get(count - 1).value) <= 0) {
-            return new Forecast(ForecastStatus.REACHED, count, span, 0, lastDay, maxDays, deadline);
+            return new Distribution(new Forecast(ForecastStatus.REACHED, count, span, 0, lastDay, maxDays, today), null);
         }
         if (count < MIN_FORECAST_RECORDS || span < MIN_FORECAST_SPAN_DAYS) {
-            return new Forecast(ForecastStatus.WAITING, count, span, 0, null, maxDays, deadline);
+            return new Distribution(new Forecast(ForecastStatus.WAITING, count, span, 0, null, maxDays, today), null);
         }
         if (lastDay.isBefore(today.minusDays(MAX_LAST_RECORD_AGE_DAYS))) {
-            return new Forecast(ForecastStatus.NEEDS_UPDATE, count, span, 0, null, maxDays, deadline);
+            return new Distribution(new Forecast(ForecastStatus.NEEDS_UPDATE, count, span, 0, null, maxDays, today), null);
         }
 
         double meanDay = 0;
@@ -397,20 +415,21 @@ final class Journal {
             squaredError += error * error;
         }
         if (squaredError <= 1e-12) {
-            return new Forecast(ForecastStatus.NO_VARIATION, count, span, weekly, null, maxDays, deadline);
+            return new Distribution(new Forecast(ForecastStatus.NO_VARIATION, count, span, weekly, null, maxDays, today), null);
         }
         double todayOffset = ChronoUnit.DAYS.between(start, today) - meanDay;
         double gapSlope = goal.direction == Direction.GAIN ? -slope : slope;
         int[] crossings = crossingDays(count, squaredError, variance, goal.gap(meanWeight), gapSlope, todayOffset, maxDays);
         int reached = 0;
-        double probability = 0;
+        double[] probabilities = new double[crossings.length];
         LocalDate estimated = null;
         for (int day = 0; day < crossings.length; day++) {
             reached += crossings[day];
-            if (day == deadlineDay) probability = (double) reached / FORECAST_DRAWS;
+            probabilities[day] = (double) reached / FORECAST_DRAWS;
             if (estimated == null && reached * 2 >= FORECAST_DRAWS) estimated = today.plusDays(day);
         }
-        return new Forecast(ForecastStatus.ESTIMATED, count, span, weekly, estimated, probability, maxDays, deadline);
+        Forecast summary = new Forecast(ForecastStatus.ESTIMATED, count, span, weekly, estimated, maxDays, today);
+        return new Distribution(summary, probabilities);
     }
 
     private static int forecastLimit(long span) {

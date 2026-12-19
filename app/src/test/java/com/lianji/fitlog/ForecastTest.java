@@ -26,6 +26,28 @@ public class ForecastTest {
         return Journal.forecast(sample, TODAY, new Journal.Goal(kg, direction), TODAY.plusDays(days));
     }
 
+    @Test public void distributionReusedUntilInputsChange() {
+        ForecastCache cache = new ForecastCache();
+        Journal.Goal goal = new Journal.Goal(70, LOSS);
+        List<Journal.Weight> sample = readings(71.8, 71, 70.6, 70.3, 70.1, 70.1);
+        Journal.Distribution initial = cache.get(TODAY, goal, sample);
+        for (int i = 0; i <= 7; i++) {
+            assertSame(initial, cache.get(TODAY, new Journal.Goal(70, LOSS),
+                    readings(71.8, 71, 70.6, 70.3, 70.1, 70.1)));
+            assertEquals(predict(sample, LOSS, 70, i).probability, initial.at(TODAY, TODAY.plusDays(i)).probability, 0);
+        }
+        sample.set(5, new Journal.Weight(TODAY, 69, true));
+        Journal.Distribution edited = cache.get(TODAY, goal, sample);
+        assertNotSame(initial, edited);
+        assertEquals(REACHED, edited.at(TODAY, TODAY).status);
+        Journal.Distribution gain = cache.get(TODAY, new Journal.Goal(70, GAIN), sample);
+        assertNotSame(edited, gain);
+        Journal.Distribution higher = cache.get(TODAY, new Journal.Goal(71, GAIN), sample);
+        assertNotSame(gain, higher);
+        assertNotSame(higher, cache.get(TODAY.plusDays(1), new Journal.Goal(71, GAIN), sample));
+        assertNull(cache.get(TODAY, null, sample));
+    }
+
     @Test public void legacyGoalNeedsExplicitDirection() {
         Journal.Forecast result = predict(readings(60), UNSET, 65, 7);
         assertEquals(NEEDS_DIRECTION, result.status);

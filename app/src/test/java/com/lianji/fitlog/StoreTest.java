@@ -49,6 +49,74 @@ public class StoreTest {
         SQLiteDatabase.deleteDatabase(journal);
     }
 
+    @Test public void boundedMeasurementsAndKeysetPages() {
+        SQLiteDatabase db = store.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (int i = 0; i < 1095; i++) {
+                Object[] values = {day.minusDays(i).toString()};
+                db.execSQL("INSERT INTO weights(day,kg) VALUES(?,72)", values);
+                db.execSQL("INSERT INTO waist(day,cm) VALUES(?,80)", values);
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        assertEquals(30, new Readings(store, day).recent.size());
+        assertEquals(30, store.waistReadings(day.minusDays(29), day).size());
+        assertEquals(14, new Review.Data(store, day, day.minusMonths(2)).weights.size());
+        LocalDate cursor = null;
+        int count = 0;
+        do {
+            List<Journal.Weight> rows = store.weightPage(cursor);
+            assertTrue(rows.size() <= Store.PAGE_SIZE + 1);
+            for (int i = 0; i < Math.min(Store.PAGE_SIZE, rows.size()); i++) {
+                assertEquals(day.minusDays(count++), rows.get(i).date);
+            }
+            if (rows.size() <= Store.PAGE_SIZE) break;
+            cursor = rows.get(Store.PAGE_SIZE - 1).date;
+        } while (true);
+        assertEquals(1095, count);
+    }
+
+    @Test public void indexedSetsRespectDateCaseAndRestore() throws Exception {
+        long id = store.startTemporaryWorkout(day, "Row划船");
+        Journal.WorkoutDraft draft = store.draft(day, id);
+        store.finishWorkout(draft.completeSet(7, 30.0, SystemClock.elapsedRealtime()), 50);
+        File file = export();
+        assertTrue(store.previousSets("row划船", day.minusDays(1)).isEmpty());
+        assertEquals(7, store.previousSets("ROW划船", day).get(0).reps.intValue());
+        LocalDate next = day.plusDays(1);
+        long newer = store.startTemporaryWorkout(next, "row划船");
+        store.finishWorkout(store.draft(next, newer).completeSet(9, null, SystemClock.elapsedRealtime()), 60);
+        assertEquals(9, store.previousSets("Row划船", next).get(0).reps.intValue());
+        try (JournalBackup backup = JournalBackup.read(context, file)) {
+            backup.restore(store);
+        }
+        assertEquals(7, store.previousSets("Row划船", next).get(0).reps.intValue());
+        assertEquals(1, DatabaseUtils.queryNumEntries(store.getReadableDatabase(), "exercise_history"));
+    }
+
+    @Test public void missingExerciseSkipsUnrelatedLogs() {
+        SQLiteDatabase db = store.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (int i = 1; i <= 1000; i++) {
+                Journal.Plan plan = new Journal.Plan(i, "训练", 127, 30,
+                        Collections.singletonList(new Journal.Exercise("跑步", 1)));
+                store.checkIn(new Journal.Session(day, plan, true, 30L,
+                        Collections.singletonList(new Journal.SetLog(0, 1, null))), 30L);
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        assertEquals(1000, DatabaseUtils.queryNumEntries(db, "exercise_history"));
+        // A scan that decodes even one unrelated log will throw.
+        db.execSQL("UPDATE check_ins SET set_logs = 'invalid'");
+        assertTrue(store.previousSets("卧推", day).isEmpty());
+    }
+
     @Test public void newInstallLoadsBundledPlans() {
         assertEquals(4, store.plans().size());
         assertEquals(2, week(day).sessions.size());
@@ -225,6 +293,7 @@ public class StoreTest {
     @Test public void migrateStepTrackingSchema() throws Exception { checkUpgrade(2); }
     @Test public void migrateBeforeTemporaryWorkouts() throws Exception { checkUpgrade(5); }
     @Test public void migrateBeforeClockAndDirection() throws Exception { checkUpgrade(6); }
+    @Test public void migrateFrom160() throws Exception { checkUpgrade(8); }
     @Test public void migrateFrom152() throws Exception { checkUpgrade(7); }
 
     private void checkUpgrade(int version) throws Exception {
@@ -237,7 +306,7 @@ public class StoreTest {
         }
         // Exercise the production SQLiteOpenHelper upgrade path and reopen the migrated file.
         SQLiteDatabase db = store.getWritableDatabase();
-        assertEquals(8, db.getVersion());
+        assertEquals(9, db.getVersion());
         assertEquals(expected, schema(db));
         assertEquals("ok", DatabaseUtils.stringForQuery(db, "PRAGMA integrity_check", null));
         store.close();
@@ -254,6 +323,7 @@ public class StoreTest {
             assertTrue(store.drafts().isEmpty());
         } else {
             assertEquals(76.25, store.waist(day), 0);
+            assertEquals(12, store.previousSets("划船", day).get(0).reps.intValue());
             assertEquals(12, session.sets.get(0).reps.intValue());
             assertEquals(25.0, session.sets.get(0).loadKg, 0);
             assertNull(session.sets.get(0).durationSeconds);
@@ -312,6 +382,14 @@ public class StoreTest {
         db.execSQL("INSERT INTO goal VALUES (1,65" + (version >= 7 ? ",'LOSS'" : "") + ")");
         db.execSQL("INSERT INTO check_ins VALUES (?,17," + data + (version == 1 ? "" : ",82,'[[0,12,25.0]]',5000")
                 + ")", new Object[]{day.toString()});
+        if (version >= 8) {
+            db.execSQL("ALTER TABLE plans ADD COLUMN effective_from TEXT NOT NULL DEFAULT ''");
+            db.execSQL("UPDATE plans SET effective_from = '2024-01-01'");
+            db.execSQL("CREATE TABLE plan_versions(plan_id INTEGER NOT NULL, " + plan
+                    + ", effective_from TEXT NOT NULL, effective_until TEXT NOT NULL,"
+                    + " CHECK(effective_from < effective_until), PRIMARY KEY(plan_id, effective_from))");
+            db.execSQL("CREATE INDEX plan_versions_until ON plan_versions(effective_until)");
+        }
         if (version == 1) return;
         if (version < 5) {
             db.execSQL("CREATE TABLE manual_steps(day TEXT PRIMARY KEY NOT NULL, count INTEGER NOT NULL)");

@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -30,14 +31,12 @@ final class Review {
     private static final int PARTIAL_GREEN = 0xffc7e6cc;
     private final MainActivity activity;
     private final Ui ui;
-    private final Store store;
     private final Editors editors;
     private LocalDate selected;
 
-    Review(MainActivity activity, Ui ui, Store store, Editors editors, Bundle saved) {
+    Review(MainActivity activity, Ui ui, Editors editors, Bundle saved) {
         this.activity = activity;
         this.ui = ui;
-        this.store = store;
         this.editors = editors;
         if (saved != null && saved.containsKey("reviewDate")) selected = LocalDate.parse(saved.getString("reviewDate"));
     }
@@ -46,21 +45,47 @@ final class Review {
         if (selected != null) state.putString("reviewDate", selected.toString());
     }
 
-    void show(LinearLayout page, LocalDate today, List<Journal.Weight> weights, List<Journal.WorkoutDraft> drafts) {
+    LocalDate selection(LocalDate today) {
         if (selected == null || selected.isAfter(today)) selected = today;
-        LocalDate monday = selected.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
-        LocalDate sunday = monday.plusDays(6);
-        List<Journal.Session> checkIns = store.checkIns(monday, sunday.isAfter(today) ? today : sunday);
-        YearMonth month = YearMonth.from(selected);
-        List<Journal.Plan> plans = store.schedule(monday.isBefore(month.atDay(1)) ? monday : month.atDay(1),
-                sunday.isAfter(month.atEndOfMonth()) ? sunday : month.atEndOfMonth());
-        Journal.Week week = new Journal.Week(selected, plans, checkIns, drafts);
-        ui.add(page, weekCard(today, monday, sunday, checkIns, weights, week), 0);
-        List<Journal.Session> history = store.checkIns(month.atDay(1), month.atEndOfMonth());
-        ui.add(page, calendar(today, month, plans, history, drafts), 13);
+        return selected;
+    }
+
+    static final class Data {
+        final LocalDate monday, sunday;
+        final YearMonth month;
+        final List<Journal.Plan> plans;
+        final List<Journal.WorkoutDraft> drafts;
+        final List<Journal.Session> history, checks;
+        final List<Journal.Weight> weights;
+        final List<Journal.Measurement> waist;
+        final Journal.Week week;
+
+        Data(Store store, LocalDate today, LocalDate selected) {
+            monday = selected.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            sunday = monday.plusDays(6);
+            month = YearMonth.from(selected);
+            LocalDate first = monday.isBefore(month.atDay(1)) ? monday : month.atDay(1);
+            LocalDate last = sunday.isAfter(month.atEndOfMonth()) ? sunday : month.atEndOfMonth();
+            LocalDate end = sunday.isAfter(today) ? today : sunday;
+            plans = store.schedule(first, last);
+            drafts = store.drafts(first, last);
+            history = store.checkIns(first, last);
+            checks = new ArrayList<>();
+            for (Journal.Session item : history) {
+                if (!item.date.isBefore(monday) && !item.date.isAfter(end)) checks.add(item);
+            }
+            week = new Journal.Week(selected, plans, checks, drafts);
+            weights = store.weights(end.minusDays(13), end);
+            waist = store.waistReadings(today.minusDays(29), today);
+        }
+    }
+
+    void show(LinearLayout page, LocalDate today, Data data, TrainingPage training) {
+        ui.add(page, weekCard(today, data.monday, data.sunday, data.checks, data.weights, data.week), 0);
+        ui.add(page, calendar(today, data.month, data.plans, data.history, data.drafts), 13);
 
         ui.add(page, ui.heading(DAY.format(selected) + "训练", 18), 17);
-        List<Journal.Session> day = Journal.sessionsOn(selected, plans, history, drafts);
+        List<Journal.Session> day = Journal.sessionsOn(selected, data.plans, data.history, data.drafts);
         day.sort(Comparator.comparing(session -> session.done));
         if (day.isEmpty()) {
             LinearLayout empty = ui.card();
@@ -68,10 +93,10 @@ final class Review {
             ui.add(page, empty, 8);
         } else {
             for (Journal.Session session : day) {
-                ui.add(page, session.done ? sessionCard(session) : activity.trainingCard(session), 8);
+                ui.add(page, session.done ? sessionCard(session) : training.trainingCard(session), 8);
             }
         }
-        ui.add(page, waistCard(today), 13);
+        ui.add(page, waistCard(today, data.waist), 13);
     }
 
     private View weekCard(LocalDate today, LocalDate monday, LocalDate sunday, List<Journal.Session> checks,
@@ -282,8 +307,7 @@ final class Review {
         new AlertDialog.Builder(activity).setTitle(session.plan.name).setView(scroll).setPositiveButton("完成", null).show();
     }
 
-    private View waistCard(LocalDate today) {
-        List<Journal.Measurement> readings = Journal.between(store.waistReadings(), today.minusDays(29), today);
+    private View waistCard(LocalDate today, List<Journal.Measurement> readings) {
         LinearLayout card = ui.card();
         LinearLayout title = ui.row();
         ui.weighted(title, ui.heading("近 30 天腰围", 18), 1, 0);

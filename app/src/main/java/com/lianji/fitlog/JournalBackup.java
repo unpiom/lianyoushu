@@ -198,6 +198,7 @@ final class JournalBackup implements AutoCloseable {
                     }
                 }
             }
+            Store.rebuildExerciseIndex(db);
             db.execSQL("DELETE FROM sqlite_sequence WHERE name = 'plans'");
             db.execSQL("INSERT INTO sqlite_sequence(name, seq) VALUES ('plans', ?)", new Object[]{sequence});
             db.setTransactionSuccessful();

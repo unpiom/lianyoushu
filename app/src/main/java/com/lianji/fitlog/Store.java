@@ -40,7 +40,7 @@ final class Store extends SQLiteOpenHelper {
     }
 
     Store(Context context, Supplier<LocalDate> today) {
-        super(context, new File(context.getNoBackupFilesDir(), "journal.db").getAbsolutePath(), null, 8);
+        super(context, new File(context.getNoBackupFilesDir(), "journal.db").getAbsolutePath(), null, 9);
         this.context = context.getApplicationContext();
         this.today = today;
     }
@@ -64,6 +64,7 @@ final class Store extends SQLiteOpenHelper {
         addWorkoutTiming(db);
         addDirectionAndClock(db);
         addScheduleHistory(db);
+        createExerciseIndex(db);
     }
 
     private List<Journal.Plan> defaultPlans() {
@@ -91,6 +92,50 @@ final class Store extends SQLiteOpenHelper {
             addScheduleHistory(db);
             // Older calendars applied the last known rules back to first install.
             db.execSQL("UPDATE plans SET effective_from = ?", new Object[]{legacyStart().toString()});
+        }
+        if (oldVersion < 9) {
+            createExerciseIndex(db);
+            rebuildExerciseIndex(db);
+        }
+    }
+
+    // Derived from immutable check-ins. Backups keep the original v1 columns only.
+    private static void createExerciseIndex(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE exercise_history (exercise TEXT NOT NULL, day TEXT NOT NULL, "
+                + "finished_at INTEGER NOT NULL, plan_id INTEGER NOT NULL, "
+                + "PRIMARY KEY(exercise, day, finished_at, plan_id)) WITHOUT ROWID");
+    }
+
+    static void rebuildExerciseIndex(SQLiteDatabase db) {
+        db.delete("exercise_history", null, null);
+        try (Cursor rows = db.rawQuery("SELECT " + CHECK_IN_COLUMNS + ", finished_at FROM check_ins "
+                + "WHERE set_logs != '[]'", null)) {
+            while (rows.moveToNext()) {
+                Journal.Session session = readCheckIn(rows);
+                indexSets(db, session, session.sets, rows.getLong(8));
+            }
+        }
+    }
+
+    private static String exerciseKey(String name) {
+        // Match Java's case-insensitive comparison, including non-ASCII names.
+        StringBuilder key = new StringBuilder();
+        for (int i = 0; i < name.length();) {
+            int code = name.codePointAt(i);
+            key.appendCodePoint(Character.toLowerCase(Character.toUpperCase(code)));
+            i += Character.charCount(code);
+        }
+        return key.toString();
+    }
+
+    private static void indexSets(SQLiteDatabase db, Journal.Session session, List<Journal.SetLog> sets, long finished) {
+        Set<String> names = new HashSet<>();
+        for (Journal.SetLog set : sets) {
+            String key = exerciseKey(session.plan.exercises.get(set.exerciseIndex).name);
+            if (names.add(key)) {
+                db.execSQL("INSERT INTO exercise_history VALUES (?, ?, ?, ?)",
+                        new Object[]{key, session.date.toString(), finished, session.plan.id});
+            }
         }
     }
 
@@ -152,9 +197,22 @@ final class Store extends SQLiteOpenHelper {
                 + "set_logs TEXT NOT NULL, PRIMARY KEY (day, plan_id))");
     }
 
-    List<Journal.Weight> weights() {
+    List<Journal.Weight> weights(LocalDate first, LocalDate last) {
+        return readWeights("WHERE day BETWEEN ? AND ? ORDER BY day", new String[]{first.toString(), last.toString()});
+    }
+
+    static final int PAGE_SIZE = 12;
+
+    // Fetch one extra row to decide whether to offer the next page.
+    List<Journal.Weight> weightPage(LocalDate before) {
+        String filter = before == null ? "" : "WHERE day < ? ";
+        return readWeights(filter + "ORDER BY day DESC LIMIT " + (PAGE_SIZE + 1),
+                before == null ? null : new String[]{before.toString()});
+    }
+
+    private List<Journal.Weight> readWeights(String clause, String[] args) {
         List<Journal.Weight> records = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT day, kg, locked FROM weights ORDER BY day", null)) {
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT day, kg, locked FROM weights " + clause, args)) {
             while (cursor.moveToNext()) {
                 records.add(new Journal.Weight(LocalDate.parse(cursor.getString(0)), cursor.getDouble(1), cursor.getInt(2) != 0));
             }
@@ -195,9 +253,11 @@ final class Store extends SQLiteOpenHelper {
         }
     }
 
-    List<Journal.Measurement> waistReadings() {
+    List<Journal.Measurement> waistReadings(LocalDate first, LocalDate last) {
         List<Journal.Measurement> readings = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT day, cm FROM waist ORDER BY day", null)) {
+        try (Cursor cursor = getReadableDatabase().rawQuery(
+                "SELECT day, cm FROM waist WHERE day BETWEEN ? AND ? ORDER BY day",
+                new String[]{first.toString(), last.toString()})) {
             while (cursor.moveToNext()) readings.add(new Journal.Measurement(LocalDate.parse(cursor.getString(0)), cursor.getDouble(1)));
         }
         return readings;
@@ -390,8 +450,10 @@ final class Store extends SQLiteOpenHelper {
         values.put("plan_id", session.plan.id);
         values.put("duration_seconds", seconds);
         values.put("set_logs", encodeSets(sets));
-        values.put("finished_at", System.currentTimeMillis());
+        long finished = System.currentTimeMillis();
+        values.put("finished_at", finished);
         db.insertOrThrow("check_ins", null, values);
+        indexSets(db, session, sets, finished);
     }
 
     Journal.WorkoutDraft draft(LocalDate date, long planId) {
@@ -407,9 +469,15 @@ final class Store extends SQLiteOpenHelper {
     }
 
     List<Journal.WorkoutDraft> drafts() {
+        return drafts(null, null);
+    }
+
+    List<Journal.WorkoutDraft> drafts(LocalDate first, LocalDate last) {
+        String filter = first == null ? "" : " WHERE day BETWEEN ? AND ?";
+        String[] args = first == null ? null : new String[]{first.toString(), last.toString()};
         List<Journal.WorkoutDraft> result = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().rawQuery(
-                "SELECT " + DRAFT_COLUMNS + " FROM workout_drafts ORDER BY started_at DESC", null)) {
+                "SELECT " + DRAFT_COLUMNS + " FROM workout_drafts" + filter + " ORDER BY started_at DESC", args)) {
             while (cursor.moveToNext()) result.add(readDraft(cursor));
         }
         return result;
@@ -560,20 +628,22 @@ final class Store extends SQLiteOpenHelper {
     }
 
     List<Journal.SetLog> previousSets(String exercise, LocalDate date) {
+        List<Journal.SetLog> result = new ArrayList<>();
+        String key = exerciseKey(exercise);
         try (Cursor cursor = getReadableDatabase().rawQuery(
-                "SELECT " + CHECK_IN_COLUMNS + " FROM check_ins "
-                        + "WHERE day <= ? AND set_logs != '[]' ORDER BY day DESC, finished_at DESC, plan_id DESC",
-                new String[]{date.toString()})) {
-            while (cursor.moveToNext()) {
+                "SELECT " + CHECK_IN_COLUMNS + " FROM exercise_history AS h "
+                        + "CROSS JOIN check_ins AS c USING(day, plan_id, finished_at) "
+                        + "WHERE h.exercise = ? AND h.day <= ? "
+                        + "ORDER BY h.day DESC, h.finished_at DESC, h.plan_id DESC LIMIT 1",
+                new String[]{key, date.toString()})) {
+            if (cursor.moveToFirst()) {
                 Journal.Session session = readCheckIn(cursor);
-                List<Journal.SetLog> result = new ArrayList<>();
                 for (Journal.SetLog set : session.sets) {
-                    if (session.plan.exercises.get(set.exerciseIndex).name.equalsIgnoreCase(exercise)) result.add(set);
+                    if (exerciseKey(session.plan.exercises.get(set.exerciseIndex).name).equals(key)) result.add(set);
                 }
-                if (!result.isEmpty()) return result;
             }
-            return new ArrayList<>();
         }
+        return result;
     }
 
     private static String[] workoutKey(LocalDate date, long planId) {
