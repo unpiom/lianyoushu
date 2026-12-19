@@ -59,6 +59,7 @@ final class Review {
         final List<Journal.Weight> weights;
         final List<Journal.Measurement> waist;
         final Journal.Week week;
+        final TrainingStats stats;
 
         Data(Store store, LocalDate today, LocalDate selected) {
             monday = selected.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
@@ -69,7 +70,9 @@ final class Review {
             LocalDate end = sunday.isAfter(today) ? today : sunday;
             plans = store.schedule(first, last);
             drafts = store.drafts(first, last);
-            history = store.checkIns(first, last);
+            LocalDate since = selected.minusDays(27);
+            history = store.checkIns(first.isBefore(since) ? first : since, last);
+            stats = new TrainingStats(selected, history);
             checks = new ArrayList<>();
             for (Journal.Session item : history) {
                 if (!item.date.isBefore(monday) && !item.date.isAfter(end)) checks.add(item);
@@ -96,6 +99,7 @@ final class Review {
                 ui.add(page, session.done ? sessionCard(session) : training.trainingCard(session), 8);
             }
         }
+        ui.add(page, new AnalysisCards(activity, ui).training(data.stats), 13);
         ui.add(page, waistCard(today, data.waist), 13);
     }
 

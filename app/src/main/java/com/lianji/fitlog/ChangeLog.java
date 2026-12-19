@@ -1,6 +1,6 @@
 package com.lianji.fitlog;
 
-/** Public releases only. Codes are not contiguous. Keep the newest entry first. */
+/** Current build and public history. Codes are not contiguous. Keep the newest entry first. */
 final class ChangeLog {
     static final class Entry {
         final int code;
@@ -14,6 +14,9 @@ final class ChangeLog {
     }
 
     static final Entry[] HISTORY = {
+        new Entry(19, "2.0.0",
+                "1. 在趋势预测之外，新增未来 7、14、56 天内至少出现一次实测达标记录的概率估计。记录不足时提示原因。\n" +
+                "2. 复盘新增近 28 天训练分析，可比较前后两段的训练天数、组数、次数与负重总量，按动作查看最高负重和趋势。"),
         new Entry(18, "1.8.0",
                 "1. 更新公告按版本从新到旧列出上次使用后各正式版的改动，跨版本升级后离线也能阅读。\n" +
                 "2. 检查到新版时可在下载前查看各版说明。\n" +

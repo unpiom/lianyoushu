@@ -233,7 +233,10 @@ public final class MainActivity extends Activity {
             Readings readings = new Readings(store, day);
             Journal.Goal goal = store.goal();
             Journal.Distribution distribution = forecasts.get(day, goal, readings.recent);
-            return () -> new TodayPage(this, ui, editors, updates, backupFiles, readings, goal).show(page, distribution);
+            RecordForecast records = goal == null || goal.direction == Journal.Direction.UNSET ? null
+                    : RecordForecast.estimate(store.weights(day.minusDays(RecordForecast.DAYS - 1), day), day, goal);
+            return () -> new TodayPage(this, ui, editors, updates, backupFiles, readings, goal)
+                    .show(page, distribution, records);
         }
         if (target == WEIGHT) {
             Readings readings = new Readings(store, day);

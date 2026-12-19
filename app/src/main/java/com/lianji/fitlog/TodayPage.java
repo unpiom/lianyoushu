@@ -40,7 +40,7 @@ final class TodayPage {
         this.goal = goal;
     }
 
-    void show(LinearLayout page, Journal.Distribution distribution) {
+    void show(LinearLayout page, Journal.Distribution distribution, RecordForecast records) {
         Double todayWeight = readings.todayWeight;
         double weekAverage = readings.weekAverage;
         LinearLayout hero = ui.column();
@@ -71,6 +71,10 @@ final class TodayPage {
         LinearLayout probability = ui.column();
         ui.add(page, probability, 10);
         showProbability(probability, distribution, forecast);
+        if (goal != null && goal.direction != Journal.Direction.UNSET
+                && forecast.status != Journal.ForecastStatus.REACHED) {
+            ui.add(page, new AnalysisCards(activity, ui).forecast(records), 13);
+        }
         LinearLayout backup = ui.card();
         ui.add(backup, ui.heading("数据备份与恢复", 18), 0);
         ui.add(backup, ui.text("换机或卸载前，请将完整备份另存到安全位置。文件含个人记录，未加密。", 13, MUTED, false), 6);
