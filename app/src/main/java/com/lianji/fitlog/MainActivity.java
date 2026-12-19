@@ -61,11 +61,11 @@ public final class MainActivity extends Activity {
     private Editors editors;
     private Review review;
     private PlanFiles planFiles;
+    private BackupFiles backupFiles;
     private Updates updates;
     private ScrollView scroll;
     private LocalDate today;
     private List<Journal.Weight> weights;
-    private List<Journal.Plan> plans;
     private List<Journal.WorkoutDraft> drafts;
     private Journal.Week week;
     private Double todayWeight;
@@ -88,8 +88,9 @@ public final class MainActivity extends Activity {
         store = new Store(this);
         editors = new Editors(this, ui, store);
         updates = new Updates(this, state);
-        review = new Review(this, ui, store, editors, updates.firstInstallDate(), state);
+        review = new Review(this, ui, store, editors, state);
         planFiles = new PlanFiles(this);
+        backupFiles = new BackupFiles(this);
         int previousScroll = 0;
         if (state != null) {
             tab = state.getInt("tab", TODAY);
@@ -157,6 +158,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        backupFiles.close();
         updates.close();
         store.close();
         super.onDestroy();
@@ -171,6 +173,7 @@ public final class MainActivity extends Activity {
         }
         if (requestCode == Updates.REQUEST_INSTALL_PERMISSION) updates.onInstallPermissionResult();
         planFiles.onActivityResult(requestCode, resultCode, data);
+        backupFiles.onActivityResult(requestCode, resultCode, data);
     }
 
     void refresh() {
@@ -194,11 +197,10 @@ public final class MainActivity extends Activity {
         Journal.Weight daily = store.weight(today);
         todayWeight = daily == null ? null : daily.value;
         goal = store.goal();
-        plans = store.plans();
         drafts = store.drafts();
         LocalDate monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         List<Journal.Session> checkIns = store.checkIns(monday, monday.plusDays(6));
-        week = new Journal.Week(today, plans, checkIns);
+        week = new Journal.Week(today, store.schedule(monday, monday.plusDays(6)), checkIns, drafts);
         weekAverage = Journal.average(Journal.between(weights, today.minusDays(6), today));
 
         LinearLayout root = ui.column();
@@ -220,7 +222,7 @@ public final class MainActivity extends Activity {
         if (tab == TODAY) showToday(page);
         else if (tab == WEIGHT) showWeight(page);
         else if (tab == TRAINING) showTraining(page, checkIns);
-        else review.show(page, today, weights, plans, drafts);
+        else review.show(page, today, weights, drafts);
 
         setContentView(root);
         root.requestApplyInsets();
@@ -335,6 +337,14 @@ public final class MainActivity extends Activity {
         Journal.Forecast forecast = goal == null ? null : forecastFor(today);
         ui.add(page, forecastCard(forecast), 13);
         ui.add(page, probabilityCard(forecast), 10);
+        LinearLayout backup = ui.card();
+        ui.add(backup, ui.heading("数据备份与恢复", 18), 0);
+        ui.add(backup, ui.text("换机或卸载前，请将完整备份另存到安全位置。文件含个人记录，未加密。", 13, MUTED, false), 6);
+        LinearLayout files = ui.row();
+        ui.weighted(files, ui.secondary("导出完整备份", backupFiles::export), 1, 0);
+        ui.weighted(files, ui.secondary("恢复备份", backupFiles::restore), 1, 8);
+        ui.add(backup, files, 10);
+        ui.add(page, backup, 13);
         LinearLayout version = ui.row();
         ui.weighted(version, ui.text("版本 " + updates.currentVersion(), 13, MUTED, false), 1, 0);
         version.addView(ui.secondary("检查更新", updates::check));
@@ -548,6 +558,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showTraining(LinearLayout page, List<Journal.Session> checkIns) {
+        List<Journal.Plan> plans = store.plans();
         List<Journal.Session> sessions = Journal.sessionsOn(today, plans, checkIns, drafts);
         sessions.sort(Comparator.comparing(session -> session.plan.temporary));
         ui.add(page, ui.heading("今日训练", 18), 0);
@@ -573,6 +584,7 @@ public final class MainActivity extends Activity {
         }
 
         ui.add(page, ui.heading("每周计划", 18), 18);
+        ui.add(page, ui.text("改动从今天起生效，以往排期保留。计划文件只包含当前每周计划。", 13, MUTED, false), 6);
         LinearLayout files = ui.row();
         ui.weighted(files, ui.secondary("导入计划", planFiles::openImport), 1, 0);
         ui.weighted(files, ui.secondary("导出计划", planFiles::openExport), 1, 8);
@@ -615,7 +627,7 @@ public final class MainActivity extends Activity {
         }
         Journal.Plan plan = draft == null ? session.plan : draft.plan;
         if (plan.temporary) return temporaryTrainingCard(session, draft);
-        boolean planEditable = !session.done && draft == null;
+        boolean planEditable = session.date.equals(today) && !session.done && draft == null;
         boolean future = session.date.isAfter(today);
         LinearLayout card = ui.card();
         LinearLayout title = ui.row();

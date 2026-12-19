@@ -160,7 +160,7 @@ final class PlanFiles {
         return plans;
     }
 
-    private static void validateJson(JsonReader reader, int depth) throws IOException, JSONException {
+    static void validateJson(JsonReader reader, int depth) throws IOException, JSONException {
         if (depth > 8) throw new JSONException("Plan file nesting is too deep");
         if (reader.peek() == JsonToken.BEGIN_OBJECT) {
             reader.beginObject();

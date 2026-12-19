@@ -13,16 +13,24 @@ android {
         applicationId 'com.lianji.fitlog'
         minSdk 26
         targetSdk 35
-        versionCode 15
-        versionName '1.5.2'
+        versionCode 16
+        versionName '1.6.0'
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+        }
+    }
 }
 
 dependencies {
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
 }

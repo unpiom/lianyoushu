@@ -49,22 +49,32 @@ final class Journal {
         final int minutes;
         final List<Exercise> exercises;
         final boolean temporary;
+        final LocalDate effectiveFrom;
+        final LocalDate effectiveUntil;
 
         Plan(long id, String name, int days, int minutes, List<Exercise> exercises) {
             this(id, name, days, minutes, exercises, false);
         }
 
         Plan(long id, String name, int days, int minutes, List<Exercise> exercises, boolean temporary) {
+            this(id, name, days, minutes, exercises, temporary, LocalDate.MIN, LocalDate.MAX);
+        }
+
+        Plan(long id, String name, int days, int minutes, List<Exercise> exercises, boolean temporary,
+             LocalDate effectiveFrom, LocalDate effectiveUntil) {
             this.id = id;
             this.name = name;
             this.days = days;
             this.minutes = minutes;
             this.exercises = exercises;
             this.temporary = temporary;
+            this.effectiveFrom = effectiveFrom;
+            this.effectiveUntil = effectiveUntil;
         }
 
         boolean repeatsOn(LocalDate date) {
-            return !temporary && (days & dayBit(date.getDayOfWeek())) != 0;
+            return !temporary && !date.isBefore(effectiveFrom) && date.isBefore(effectiveUntil)
+                    && (days & dayBit(date.getDayOfWeek())) != 0;
         }
     }
 
@@ -217,10 +227,10 @@ final class Journal {
         final LocalDate start;
         final List<Session> sessions = new ArrayList<>();
 
-        Week(LocalDate today, List<Plan> plans, List<Session> checkIns) {
+        Week(LocalDate today, List<Plan> plans, List<Session> checkIns, List<WorkoutDraft> drafts) {
             start = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
             for (int offset = 0; offset < 7; offset++) {
-                for (Session session : sessionsOn(start.plusDays(offset), plans, checkIns)) {
+                for (Session session : sessionsOn(start.plusDays(offset), plans, checkIns, drafts)) {
                     if (!session.plan.temporary) sessions.add(session);
                 }
             }

@@ -32,15 +32,13 @@ final class Review {
     private final Ui ui;
     private final Store store;
     private final Editors editors;
-    private final LocalDate firstInstallDate;
     private LocalDate selected;
 
-    Review(MainActivity activity, Ui ui, Store store, Editors editors, LocalDate firstInstallDate, Bundle saved) {
+    Review(MainActivity activity, Ui ui, Store store, Editors editors, Bundle saved) {
         this.activity = activity;
         this.ui = ui;
         this.store = store;
         this.editors = editors;
-        this.firstInstallDate = firstInstallDate;
         if (saved != null && saved.containsKey("reviewDate")) selected = LocalDate.parse(saved.getString("reviewDate"));
     }
 
@@ -48,14 +46,16 @@ final class Review {
         if (selected != null) state.putString("reviewDate", selected.toString());
     }
 
-    void show(LinearLayout page, LocalDate today, List<Journal.Weight> weights, List<Journal.Plan> plans,
-              List<Journal.WorkoutDraft> drafts) {
+    void show(LinearLayout page, LocalDate today, List<Journal.Weight> weights, List<Journal.WorkoutDraft> drafts) {
         if (selected == null || selected.isAfter(today)) selected = today;
         LocalDate monday = selected.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         LocalDate sunday = monday.plusDays(6);
         List<Journal.Session> checkIns = store.checkIns(monday, sunday.isAfter(today) ? today : sunday);
-        ui.add(page, weekCard(today, monday, sunday, checkIns, weights), 0);
         YearMonth month = YearMonth.from(selected);
+        List<Journal.Plan> plans = store.schedule(monday.isBefore(month.atDay(1)) ? monday : month.atDay(1),
+                sunday.isAfter(month.atEndOfMonth()) ? sunday : month.atEndOfMonth());
+        Journal.Week week = new Journal.Week(selected, plans, checkIns, drafts);
+        ui.add(page, weekCard(today, monday, sunday, checkIns, weights, week), 0);
         List<Journal.Session> history = store.checkIns(month.atDay(1), month.atEndOfMonth());
         ui.add(page, calendar(today, month, plans, history, drafts), 13);
 
@@ -75,7 +75,7 @@ final class Review {
     }
 
     private View weekCard(LocalDate today, LocalDate monday, LocalDate sunday, List<Journal.Session> checks,
-                          List<Journal.Weight> weights) {
+                          List<Journal.Weight> weights, Journal.Week week) {
         LinearLayout card = ui.card();
         LinearLayout title = ui.row();
         ui.weighted(title, ui.heading(today.isAfter(sunday) ? "当周复盘" : "本周复盘", 18), 1, 0);
@@ -95,6 +95,10 @@ final class Review {
         ui.weighted(stats, metric("完成训练", checks.size() + " 次"), 0.86f, 0);
         ui.weighted(stats, metric("实际训练时长", timed == 0 ? "—" : Ui.duration(elapsed)), 1.14f, 10);
         ui.add(card, stats, 13);
+        if (!week.sessions.isEmpty()) {
+            ui.add(card, ui.text("全周计划完成 " + week.completed() + " / " + week.sessions.size()
+                    + " 次（不含临时训练）", 13, GREEN, true), 8);
+        }
         if (timed < checks.size()) {
             ui.add(card, ui.text(timed + " / " + checks.size() + " 次训练有时长记录", 12, MUTED, false), 8);
         }
@@ -163,10 +167,9 @@ final class Review {
                 if (day < 1 || day > month.lengthOfMonth()) cell = new Space(activity);
                 else {
                     LocalDate date = month.atDay(day);
-                    boolean beforeInstall = date.isBefore(firstInstallDate);
-                    List<Journal.Session> sessions = beforeInstall || date.isAfter(today) ? Collections.emptyList()
+                    List<Journal.Session> sessions = date.isAfter(today) ? Collections.emptyList()
                             : Journal.sessionsOn(date, plans, history, drafts);
-                    cell = dayCell(date, today, beforeInstall, sessions);
+                    cell = dayCell(date, today, sessions);
                 }
                 ui.weighted(row, cell, 1, column == 0 ? 0 : 2);
             }
@@ -175,12 +178,12 @@ final class Review {
         return card;
     }
 
-    private View dayCell(LocalDate date, LocalDate today, boolean beforeInstall, List<Journal.Session> sessions) {
+    private View dayCell(LocalDate date, LocalDate today, List<Journal.Session> sessions) {
         boolean active = date.equals(selected);
         boolean future = date.isAfter(today);
         int fill = date.equals(today) ? BACKGROUND : WHITE;
         int color = future ? 0xff87978d : TEXT;
-        String status = beforeInstall ? "安装前" : future ? "日期尚未到来" : "无训练安排";
+        String status = future ? "日期尚未到来" : "无训练安排";
         int planned = 0;
         int completed = 0;
         boolean hasTemporary = false;

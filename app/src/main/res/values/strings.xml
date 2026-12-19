@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">练有数</string>
     <string name="update_announcement_title">更新公告</string>
-    <string name="update_notes">1. 调整手机时间时，训练总计时、单组计时和休息倒计时保持连续。\n\n2. 目标体重支持减重和增重。已有目标数值已保留，请在「今天」页选择一次方向。\n\n3. 首页分别显示实测达标和趋势预测。趋势达标概率仅描述趋势线，实际称重可能有波动。</string>
+    <string name="update_notes">1. 在「今天」页可导出和恢复完整备份。备份含个人记录，未加密，请妥善保管。恢复前会校验文件并请你确认覆盖。\n\n2. 每周计划从改动当天起生效，过去的排期、打卡和草稿会保留。复盘可查看全周计划完成次数。\n\n3. 旧版未保存计划变更日期，升级前的排期按升级时的计划从首次安装日起估算。</string>
     <string name="check_in_undo">撤销打卡</string>
     <string name="check_in_confirm">确认打卡</string>
     <string name="check_in_lock_hint">确认后无法撤销。</string>

@@ -240,7 +240,7 @@ final class Editors {
 
         if (plan != null) {
             ui.add(panel.form, ui.button("删除计划", WHITE, RED, LINE, () -> confirm("删除训练计划",
-                    "每周计划和进行中的训练草稿将被删除。已完成的训练可在复盘查看。", "删除", RED,
+                    "从今天起停止安排这项训练。以往排期、打卡和训练草稿会保留。", "删除", RED,
                     () -> save(panel, () -> store.deletePlan(plan.id), "计划已删除"))), 11);
         }
         panel.actions("保存计划", GREEN, () -> {
@@ -295,7 +295,7 @@ final class Editors {
 
     void resetPlans() {
         confirm("重置训练计划",
-                "当前每周计划将替换为内置计划，自建、导入的计划及修改会被清除。\n已打卡的训练和训练草稿会保留。",
+                "从今天起用内置计划替换当前每周计划。\n以往排期、打卡和训练草稿会保留。",
                 "确认重置", RED, () -> {
                     if (!activity.write(store::resetPlans)) return false;
                     activity.refresh();

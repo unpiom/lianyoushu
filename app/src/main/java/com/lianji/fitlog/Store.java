@@ -3,6 +3,7 @@ package com.lianji.fitlog;
 import android.app.NotificationManager;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
@@ -15,12 +16,15 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 final class Store extends SQLiteOpenHelper {
     private static final String CHECK_IN_COLUMNS = "day, plan_id, name, days, minutes, exercises, duration_seconds, set_logs";
@@ -29,13 +33,25 @@ final class Store extends SQLiteOpenHelper {
     // If the system cannot supply a boot count, only trust elapsed time in this process.
     private static final long PROCESS_BOOT = -System.currentTimeMillis();
     private final Context context;
+    private final Supplier<LocalDate> today;
 
     Store(Context context) {
-        super(context, new File(context.getNoBackupFilesDir(), "journal.db").getAbsolutePath(), null, 7);
+        this(context, LocalDate::now);
+    }
+
+    Store(Context context, Supplier<LocalDate> today) {
+        super(context, new File(context.getNoBackupFilesDir(), "journal.db").getAbsolutePath(), null, 8);
         this.context = context.getApplicationContext();
+        this.today = today;
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
+        createSchema(db);
+        LocalDate start = today.get();
+        for (Journal.Plan plan : defaultPlans()) insertPlan(db, planValues(plan), start);
+    }
+
+    static void createSchema(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE weights (day TEXT PRIMARY KEY NOT NULL, kg REAL NOT NULL, locked INTEGER NOT NULL DEFAULT 1)");
         db.execSQL("CREATE TABLE plans (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
                 + "days INTEGER NOT NULL, minutes INTEGER NOT NULL, exercises TEXT NOT NULL)");
@@ -47,9 +63,7 @@ final class Store extends SQLiteOpenHelper {
         createActivityTables(db);
         addWorkoutTiming(db);
         addDirectionAndClock(db);
-        for (Journal.Plan plan : defaultPlans()) {
-            db.insertOrThrow("plans", null, planValues(plan));
-        }
+        addScheduleHistory(db);
     }
 
     private List<Journal.Plan> defaultPlans() {
@@ -73,16 +87,41 @@ final class Store extends SQLiteOpenHelper {
         if (oldVersion < 5) removeLegacyStepData(db);
         if (oldVersion < 6) addWorkoutTiming(db);
         if (oldVersion < 7) addDirectionAndClock(db);
+        if (oldVersion < 8) {
+            addScheduleHistory(db);
+            // Older calendars applied the last known rules back to first install.
+            db.execSQL("UPDATE plans SET effective_from = ?", new Object[]{legacyStart().toString()});
+        }
     }
 
-    private void addDirectionAndClock(SQLiteDatabase db) {
+    private LocalDate legacyStart() {
+        LocalDate now = today.get();
+        try {
+            long time = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).firstInstallTime;
+            LocalDate installed = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate();
+            return time > 0 && installed.isBefore(now) ? installed : now;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return now;
+        }
+    }
+
+    private static void addScheduleHistory(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE plans ADD COLUMN effective_from TEXT NOT NULL DEFAULT ''");
+        db.execSQL("CREATE TABLE plan_versions (plan_id INTEGER NOT NULL, name TEXT NOT NULL, "
+                + "days INTEGER NOT NULL, minutes INTEGER NOT NULL, exercises TEXT NOT NULL, "
+                + "effective_from TEXT NOT NULL, effective_until TEXT NOT NULL, "
+                + "CHECK (effective_from < effective_until), PRIMARY KEY (plan_id, effective_from))");
+        db.execSQL("CREATE INDEX plan_versions_until ON plan_versions(effective_until)");
+    }
+
+    private static void addDirectionAndClock(SQLiteDatabase db) {
         db.execSQL("ALTER TABLE goal ADD COLUMN direction TEXT NOT NULL DEFAULT 'UNSET'");
         db.execSQL("ALTER TABLE workout_drafts ADD COLUMN clock_boot INTEGER NOT NULL DEFAULT 0");
         db.execSQL("ALTER TABLE workout_drafts ADD COLUMN clock_elapsed INTEGER NOT NULL DEFAULT 0");
         db.execSQL("ALTER TABLE workout_drafts ADD COLUMN clock_time INTEGER NOT NULL DEFAULT 0");
     }
 
-    private void addWorkoutTiming(SQLiteDatabase db) {
+    private static void addWorkoutTiming(SQLiteDatabase db) {
         db.execSQL("ALTER TABLE workout_drafts ADD COLUMN set_started_at INTEGER NOT NULL DEFAULT 0");
         db.execSQL("ALTER TABLE workout_drafts ADD COLUMN active_exercise_index INTEGER NOT NULL DEFAULT 0");
         db.execSQL("CREATE TABLE temporary_names (name TEXT PRIMARY KEY NOT NULL COLLATE NOCASE, last_used INTEGER NOT NULL)");
@@ -105,7 +144,7 @@ final class Store extends SQLiteOpenHelper {
         }
     }
 
-    private void createActivityTables(SQLiteDatabase db) {
+    private static void createActivityTables(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE waist (day TEXT PRIMARY KEY NOT NULL, cm REAL NOT NULL)");
         db.execSQL("CREATE TABLE workout_drafts (day TEXT NOT NULL, plan_id INTEGER NOT NULL, "
                 + "name TEXT NOT NULL, days INTEGER NOT NULL, minutes INTEGER NOT NULL, exercises TEXT NOT NULL, "
@@ -202,26 +241,67 @@ final class Store extends SQLiteOpenHelper {
     }
 
     List<Journal.Plan> plans() {
+        return readPlans("SELECT id, name, days, minutes, exercises, effective_from, NULL FROM plans ORDER BY id", null);
+    }
+
+    List<Journal.Plan> schedule(LocalDate first, LocalDate last) {
+        return readPlans("SELECT id, name, days, minutes, exercises, effective_from, NULL FROM plans WHERE effective_from <= ? "
+                + "UNION ALL SELECT plan_id, name, days, minutes, exercises, effective_from, effective_until "
+                + "FROM plan_versions WHERE effective_from <= ? AND effective_until > ?",
+                new String[]{last.toString(), last.toString(), first.toString()});
+    }
+
+    private List<Journal.Plan> readPlans(String sql, String[] args) {
         List<Journal.Plan> result = new ArrayList<>();
-        try (Cursor cursor = getReadableDatabase().rawQuery(
-                "SELECT id, name, days, minutes, exercises FROM plans ORDER BY id", null)) {
-            while (cursor.moveToNext()) result.add(readPlan(cursor, 0));
+        try (Cursor cursor = getReadableDatabase().rawQuery(sql, args)) {
+            while (cursor.moveToNext()) {
+                Journal.Plan plan = readPlan(cursor, 0);
+                result.add(new Journal.Plan(plan.id, plan.name, plan.days, plan.minutes, plan.exercises, false,
+                        LocalDate.parse(cursor.getString(5)),
+                        cursor.isNull(6) ? LocalDate.MAX : LocalDate.parse(cursor.getString(6))));
+            }
         }
         return result;
     }
 
+    private static void insertPlan(SQLiteDatabase db, ContentValues values, LocalDate start) {
+        ContentValues row = new ContentValues(values);
+        row.put("effective_from", start.toString());
+        db.insertOrThrow("plans", null, row);
+    }
+
+    // The open version lives in plans. Archive only whole days, coalescing edits on the same day.
+    private static void archivePlan(SQLiteDatabase db, long id, LocalDate end) {
+        db.execSQL("INSERT INTO plan_versions (plan_id, name, days, minutes, exercises, effective_from, effective_until) "
+                + "SELECT id, name, days, minutes, exercises, effective_from, ? FROM plans WHERE id = ? AND effective_from < ?",
+                new Object[]{end.toString(), id, end.toString()});
+    }
+
     void savePlan(Journal.Plan plan) {
         SQLiteDatabase db = getWritableDatabase();
+        LocalDate start = today.get();
         ContentValues values = planValues(plan);
         if (plan.id == 0) {
-            db.insertOrThrow("plans", null, values);
-        } else {
-            db.update("plans", values, "id = ?", new String[]{Long.toString(plan.id)});
+            insertPlan(db, values, start);
+            return;
+        }
+        db.beginTransaction();
+        try {
+            archivePlan(db, plan.id, start);
+            values.put("effective_from", start.toString());
+            if (db.update("plans", values, "id = ? AND effective_from <= ?",
+                    new String[]{Long.toString(plan.id), start.toString()}) != 1) {
+                throw new IllegalStateException("Plan absent or device date precedes its current version");
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
         }
     }
 
     int importPlans(List<Journal.Plan> imported) {
         SQLiteDatabase db = getWritableDatabase();
+        LocalDate start = today.get();
         db.beginTransaction();
         try {
             Set<ContentValues> existing = new HashSet<>();
@@ -230,7 +310,7 @@ final class Store extends SQLiteOpenHelper {
             for (Journal.Plan plan : imported) {
                 ContentValues values = planValues(plan);
                 if (existing.add(values)) {
-                    db.insertOrThrow("plans", null, values);
+                    insertPlan(db, values, start);
                     added++;
                 }
             }
@@ -242,6 +322,7 @@ final class Store extends SQLiteOpenHelper {
     }
 
     void resetPlans() {
+        LocalDate start = today.get();
         List<ContentValues> missing = new ArrayList<>();
         for (Journal.Plan plan : defaultPlans()) missing.add(planValues(plan));
 
@@ -251,13 +332,20 @@ final class Store extends SQLiteOpenHelper {
             // Keep unchanged plans linked to their existing check-ins and drafts.
             for (Journal.Plan plan : plans()) {
                 if (!missing.remove(planValues(plan))) {
-                    db.delete("plans", "id = ?", new String[]{Long.toString(plan.id)});
+                    removePlan(db, plan.id, start);
                 }
             }
-            for (ContentValues values : missing) db.insertOrThrow("plans", null, values);
+            for (ContentValues values : missing) insertPlan(db, values, start);
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
+        }
+    }
+
+    private static void removePlan(SQLiteDatabase db, long id, LocalDate end) {
+        archivePlan(db, id, end);
+        if (db.delete("plans", "id = ? AND effective_from <= ?", new String[]{Long.toString(id), end.toString()}) != 1) {
+            throw new IllegalStateException("Plan absent or device date precedes its current version");
         }
     }
 
@@ -265,9 +353,7 @@ final class Store extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
-            String[] args = {Long.toString(id)};
-            db.delete("plans", "id = ?", args);
-            db.delete("workout_drafts", "plan_id = ?", args);
+            removePlan(db, id, today.get());
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -376,7 +462,7 @@ final class Store extends SQLiteOpenHelper {
         }
     }
 
-    private long bootCount() {
+    long bootCount() {
         try {
             int count = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
             return count >= 0 ? count : PROCESS_BOOT;
