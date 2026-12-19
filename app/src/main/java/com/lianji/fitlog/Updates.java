@@ -37,6 +37,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.TreeMap;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -47,11 +49,10 @@ final class Updates {
     static final int REQUEST_INSTALL_PERMISSION = 46;
     private static final String REPO = "unpiom/lianyoushu";
     private static final String PROJECT_URL = "https://github.com/" + REPO;
-    private static final String API = "https://api.github.com/repos/" + REPO + "/releases/latest";
+    private static final String API = "https://api.github.com/repos/" + REPO + "/releases";
     private static final String ASSET = "lianyoushu.apk";
     private static final String RELEASE_STATE = "update_release";
     private static final String LAST_OPENED_VERSION = "last_opened_version";
-    private static final String LAST_ANNOUNCEMENT = "last_announcement";
     private static final Pattern VERSION = Pattern.compile("(?:0|[1-9][0-9]{0,8})(?:\\.(?:0|[1-9][0-9]{0,8})){2}");
     private static final Pattern DIGEST = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final int MAX_RELEASE_BYTES = 1024 * 1024;
@@ -81,16 +82,13 @@ final class Updates {
         SharedPreferences preferences = activity.getSharedPreferences("app_updates", Context.MODE_PRIVATE);
         long previous = preferences.getLong(LAST_OPENED_VERSION, 0);
         long current = versionCode(installed);
-        if (current < previous) return;
+        if (current <= previous) return;
+        preferences.edit().putLong(LAST_OPENED_VERSION, current).apply();
+        if (previous == 0 && installed.firstInstallTime == installed.lastUpdateTime) return;
 
-        String notes = activity.getString(R.string.update_notes);
-        String announcement = current + ":" + Integer.toHexString(notes.hashCode());
-        if (announcement.equals(preferences.getString(LAST_ANNOUNCEMENT, null))) return;
-
-        if (!preferences.edit().putLong(LAST_OPENED_VERSION, current).putString(LAST_ANNOUNCEMENT, announcement).commit()) {
-            Log.w("Lianji", "Could not save announcement state");
-        }
-        if (previous != 0 || installed.firstInstallTime != installed.lastUpdateTime) showAnnouncement(notes);
+        // v1.1.1 predates the preference. It is the earliest public upgrade source.
+        String notes = ChangeLog.between(previous == 0 ? 3 : previous, current);
+        if (!notes.isEmpty()) showAnnouncement(notes);
     }
 
     private void showAnnouncement(String notes) {
@@ -142,7 +140,7 @@ final class Updates {
             if (release != null) {
                 String size = String.format(Locale.SIMPLIFIED_CHINESE, "%.1f MB", release.size / 1048576.0);
                 dialog.setMessage("发现新版本 " + release.version + "（" + size + "）。\n当前版本 " + current
-                                + "。覆盖安装会保留应用数据。")
+                                + "。覆盖安装会保留应用数据。\n\n" + latest.notes)
                         .setNegativeButton("稍后", null).setPositiveButton("下载并安装", (view, which) -> beginInstall(release));
             } else if (current.equals(latest.version)) {
                 dialog.setMessage("当前已是最新发布版。").setPositiveButton("完成", null);
@@ -219,8 +217,58 @@ final class Updates {
     }
 
     private static LatestRelease latest(String currentVersion) throws Exception {
-        HttpsURLConnection connection = connect(new URL(API), true);
-        JSONObject json;
+        JSONObject json = new JSONObject(metadata(API + "/latest"));
+        LatestRelease result = parseLatestRelease(json, currentVersion);
+        if (result.update == null) return result;
+
+        // Preview is optional. A transient history failure must not block a verified update.
+        Map<String, String> history = new TreeMap<>((a, b) -> compareVersions(b, a));
+        history.put(result.version, body(json));
+        try {
+            for (int page = 1; ; page++) {
+                JSONArray list = new JSONArray(metadata(API + "?per_page=50&page=" + page));
+                if (collect(history, list, currentVersion, result.version) || list.length() < 50) break;
+                if (page >= 20) throw new IOException("Too many release pages");
+            }
+            StringBuilder preview = new StringBuilder();
+            for (Map.Entry<String, String> entry : history.entrySet()) {
+                if (preview.length() > 0) preview.append("\n\n");
+                preview.append("v").append(entry.getKey()).append('\n').append(entry.getValue());
+            }
+            result.notes = preview.toString();
+        } catch (Exception unavailable) {
+            result.notes = "暂时无法获取完整历史。升级后可离线查看全部公告。\n\nv"
+                    + result.version + "\n" + body(json);
+        }
+        return result;
+    }
+
+    private static String body(JSONObject json) {
+        String text = json.optString("body", "").trim()
+                .replaceFirst("^#+\\s*练有数\\s+v[0-9.]+\\s*", "")
+                .replace("**", "").replaceAll("(?m)^#+ ", "");
+        return text.isEmpty() ? "此版本未提供说明。" : text;
+    }
+
+    static boolean collect(Map<String, String> history, JSONArray list, String current, String latest)
+            throws org.json.JSONException {
+        boolean foundCurrent = false;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.getJSONObject(i);
+            String tag = item.optString("tag_name");
+            if (item.optBoolean("draft") || item.optBoolean("prerelease")
+                    || !tag.startsWith("v") || !VERSION.matcher(tag.substring(1)).matches()) continue;
+            String version = tag.substring(1);
+            if (version.equals(current)) foundCurrent = true;
+            if (compareVersions(version, current) > 0 && compareVersions(version, latest) <= 0) {
+                history.put(version, body(item));
+            }
+        }
+        return foundCurrent;
+    }
+
+    private static String metadata(String url) throws IOException {
+        HttpsURLConnection connection = connect(new URL(url), true);
         try (InputStream stream = connection.getInputStream(); ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
             byte[] bytes = new byte[8192];
             int read;
@@ -228,11 +276,10 @@ final class Updates {
                 if (read > MAX_RELEASE_BYTES - buffer.size()) throw new IOException("Release metadata too large");
                 buffer.write(bytes, 0, read);
             }
-            json = new JSONObject(new String(buffer.toByteArray(), StandardCharsets.UTF_8));
+            return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
         } finally {
             connection.disconnect();
         }
-        return parseLatestRelease(json, currentVersion);
     }
 
     static LatestRelease parseLatestRelease(JSONObject json, String currentVersion) throws Exception {
@@ -379,6 +426,7 @@ final class Updates {
     static final class LatestRelease {
         final String version;
         final Release update;
+        String notes = "";
 
         LatestRelease(String version, Release update) {
             this.version = version;

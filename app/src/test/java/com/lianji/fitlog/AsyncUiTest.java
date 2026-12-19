@@ -26,7 +26,7 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {28, 35})
+@Config(sdk = {26, 28, 35})
 public class AsyncUiTest {
     static View find(Activity activity, String label) {
         ArrayList<View> matches = new ArrayList<>();

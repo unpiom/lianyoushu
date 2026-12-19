@@ -2,7 +2,6 @@
 <resources>
     <string name="app_name">练有数</string>
     <string name="update_announcement_title">更新公告</string>
-    <string name="update_notes">1. 体重历史每页显示 12 条，可向前或向后翻页。翻页时保留上方曲线。\n\n2. 切换趋势达标截止日时直接读取已算好的概率。修改体重或目标后会重新计算。\n\n3. 数据读写移到后台。训练时按动作查找上次记录。首次升级会自动建立索引，历史记录较多时请稍候。</string>
     <string name="previous_set">上次第 %1$d 组\u0020\u0020%2$s</string>
     <string name="check_in_undo">撤销打卡</string>
     <string name="check_in_confirm">确认打卡</string>

@@ -31,7 +31,7 @@ import java.util.TreeMap;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28)
+@Config(sdk = {26, 28, 35})
 public class StoreTest {
     private Context context;
     private Store store;

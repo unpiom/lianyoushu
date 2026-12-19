@@ -51,20 +51,30 @@ v1.6.0 引入独立于应用版本号的备份格式 v1，文件上限为 128 Mi
 - 趋势预测在后台一次计算各截止日的概率。当天体重样本、目标和方向不变时复用结果。选择截止日只更新概率卡片。预测模型与计算口径沿用 v1.6.0。
 - 首次升级会从已保存的逐组记录建立动作索引。历史较多时请稍候。数据库版本升至 9，完整备份仍为格式 v1，恢复后会重新建立索引。建议升级前导出一份完整备份，直接覆盖安装，避免卸载或降级。
 
-## 本地构建
+## v1.8.0 更新公告
 
-Windows 可使用系统自带的 Windows PowerShell 5.1，也支持 PowerShell 7。构建需要 JDK 17 或更新版本、Gradle 8.11.1、Android SDK Platform 35 和 Build Tools 35.0.1。设置 `JAVA_HOME` 和 `ANDROID_HOME` 后，在仓库目录运行下列命令。Gradle 可通过 `PATH` 或 `-Gradle` 参数指定。
+覆盖升级后的首次打开会离线列出上次打开版本之后的所有正式版，最新的排在最前。例如从 v1.5.2 升级到 v1.8.0，依次显示 v1.8.0、v1.7.0 和 v1.6.0。全新安装不弹窗。未保存版本号的旧安装按最早公开版 v1.1.1 处理。
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build.ps1
-```
+从 v1.8.0 起，检查更新时也会预览 GitHub 上的各版说明，过滤草稿和预发布。若已查到新版但历史列表请求失败，仍可下载，安装后再阅读完整公告。老版应用的下载前界面保持原样。
 
-构建产物默认为仓库目录下的 `练有数.apk`。依赖已缓存时可加 `-Offline` 离线构建，也可用 `-OutputApk` 指定输出路径。构建脚本在 `.build/signing` 保存本地签名材料。使用相同签名的 APK 即可覆盖更新，保留应用数据。
+## 本地构建与回归
 
-使用 PATH 中的 Gradle 运行[单元测试](app/src/test/java/com/lianji/fitlog/)和 Android Lint。首次运行需联网下载 JUnit、Robolectric 和 Android 测试运行库。测试使用独立的本地数据库，无需连接手机。
+要求 JDK 17 或 21、Android SDK Platform 35、Build Tools 35.0.1。设置 `JAVA_HOME` 和 `ANDROID_HOME`。Wrapper 固定 Gradle 8.11.1 及发行包 SHA-256。首次运行需联网下载依赖。Windows 使用 `.\gradlew.bat`，其他平台使用 `./gradlew`。
 
 ```powershell
-gradle --gradle-user-home .build/gradle-user --project-cache-dir .build/gradle-cache :app:testReleaseUnitTest :app:lintRelease
+.\gradlew.bat :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+.\gradlew.bat :app:assembleDebug
 ```
 
-应用内更新读取 `unpiom/lianyoushu` 的 GitHub Releases。正式发布时，标签应与 APK 版本对应（例如 `v1.7.0`），APK 附件名为 `lianyoushu.apk`，并使用原签名和递增的 `versionCode`。同时附上随包的 [example-plan.json](app/src/main/assets/example-plan.json)，供 README 的示例计划入口下载。发布前更新 `strings.xml` 中的 `update_notes`，覆盖升级后可离线查看公告。每个正式版在 [PLAN](PLAN/) 中记录改动、验证和发布结果。
+[Android CI](.github/workflows/android.yml) 对推送和拉取请求运行第一条命令，核对 APK 中的示例计划并保存报告。无签名包位于 `.build/gradle-app/outputs/apk/release/`。开发使用调试签名和独立测试设备，不要卸载正式版来安装调试包。
+
+Windows 正式打包使用 `.\build.ps1 -OutputApk lianyoushu.apk`，已缓存依赖可加 `-Offline`。原始 lianji.p12 和 password.txt 必须放在项目外、仅限授权用户访问的签名目录，默认是 `%LOCALAPPDATA%\LianYouShu\signing`，也可用 `-SigningDir` 或 `LIANYOUSHU_SIGNING_DIR` 指定。材料缺失会停止。脚本核对签名、固定证书 SHA-256 和对齐后才写入目标文件。请将密钥和密码分别离线备份，切勿提交或上传至 CI。
+
+每次正式发布递增版本代码，在 [ChangeLog](app/src/main/java/com/lianji/fitlog/ChangeLog.java) 顶部追加公告，并更新 [PLAN](PLAN/)。在已备份、保留旧版的测试手机上覆盖安装，解锁后执行以下回归（需 Python 3 和 PATH 中的 adb）。脚本检查版本，关闭出现的公告，按顺序验证四个页面，不输入或清除记录。
+
+```powershell
+adb install -r lianyoushu.apk
+python tools/device_smoke.py 1.8.0
+```
+
+正式标签与 APK 版本一致。发布附件使用 `lianyoushu.apk` 和随包的 `example-plan.json`。应用内更新核对下载地址、大小、摘要、包名、版本和签名。
