@@ -117,13 +117,15 @@ final class Journal {
         final List<SetLog> sets;
         final long setStartedAt;
         final int activeExerciseIndex;
+        final WorkoutClock clock;
 
-        WorkoutDraft(LocalDate date, Plan plan, long startedAt, int restSeconds, long restUntil, List<SetLog> sets) {
-            this(date, plan, startedAt, restSeconds, restUntil, sets, 0, 0);
+        static WorkoutDraft start(LocalDate date, Plan plan, WorkoutClock clock) {
+            return new WorkoutDraft(date, plan, clock.time, DEFAULT_REST_SECONDS, 0, Collections.emptyList(),
+                    plan.exercises.isEmpty() ? 0 : clock.time, 0, clock);
         }
 
         WorkoutDraft(LocalDate date, Plan plan, long startedAt, int restSeconds, long restUntil, List<SetLog> sets,
-                     long setStartedAt, int activeExerciseIndex) {
+                     long setStartedAt, int activeExerciseIndex, WorkoutClock clock) {
             this.date = date;
             this.plan = plan;
             this.startedAt = startedAt;
@@ -132,6 +134,15 @@ final class Journal {
             this.sets = sets;
             this.setStartedAt = setStartedAt;
             this.activeExerciseIndex = activeExerciseIndex;
+            this.clock = clock;
+        }
+
+        WorkoutDraft resume(long boot, long elapsedNow, long wallNow) {
+            long lastEvent = Math.max(Math.max(startedAt, setStartedAt), restUntil - restSeconds * 1000L);
+            WorkoutClock resumed = clock.resume(boot, elapsedNow, wallNow, lastEvent);
+            if (resumed == clock) return this;
+            return new WorkoutDraft(date, plan, startedAt, restSeconds, restUntil, sets, setStartedAt,
+                    activeExerciseIndex, resumed);
         }
 
         boolean setRunning() {
@@ -143,17 +154,18 @@ final class Journal {
                     && (plan.temporary || completedSets(exerciseIndex) < plan.exercises.get(exerciseIndex).sets);
         }
 
-        WorkoutDraft startSet(int exerciseIndex, long now) {
+        WorkoutDraft startSet(int exerciseIndex, long elapsedNow) {
             if (setRunning() || !hasSetRemaining(exerciseIndex)) return this;
-            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, sets, now, exerciseIndex);
+            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, sets, clock.timeAt(elapsedNow),
+                    exerciseIndex, clock);
         }
 
-        WorkoutDraft completeSet(Integer reps, Double loadKg, long now) {
+        WorkoutDraft completeSet(Integer reps, Double loadKg, long elapsedNow) {
             if (!setRunning()) return this;
             List<SetLog> updated = new ArrayList<>(sets);
-            updated.add(new SetLog(activeExerciseIndex, reps, loadKg, setElapsedSeconds(now)));
-            return new WorkoutDraft(date, plan, startedAt, restSeconds, now + restSeconds * 1000L, updated,
-                    0, activeExerciseIndex);
+            updated.add(new SetLog(activeExerciseIndex, reps, loadKg, setElapsedSeconds(elapsedNow)));
+            long until = clock.timeAt(elapsedNow) + restSeconds * 1000L;
+            return new WorkoutDraft(date, plan, startedAt, restSeconds, until, updated, 0, activeExerciseIndex, clock);
         }
 
         WorkoutDraft undoSet() {
@@ -161,19 +173,29 @@ final class Journal {
             List<SetLog> updated = new ArrayList<>(sets);
             SetLog removed = updated.remove(updated.size() - 1);
             int exercise = setRunning() ? activeExerciseIndex : removed.exerciseIndex;
-            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, updated, setStartedAt, exercise);
+            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, updated, setStartedAt, exercise, clock);
         }
 
-        WorkoutDraft withRest(int seconds, long until) {
-            return new WorkoutDraft(date, plan, startedAt, seconds, until, sets, setStartedAt, activeExerciseIndex);
+        WorkoutDraft skipRest() {
+            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, sets, setStartedAt, activeExerciseIndex, clock);
         }
 
-        long elapsedSeconds(long now) {
-            return Math.max(0, (now - startedAt) / 1000);
+        WorkoutDraft changeRest(int seconds, long elapsedNow) {
+            long now = clock.timeAt(elapsedNow);
+            long until = restUntil > now ? now + seconds * 1000L : restUntil;
+            return new WorkoutDraft(date, plan, startedAt, seconds, until, sets, setStartedAt, activeExerciseIndex, clock);
         }
 
-        long setElapsedSeconds(long now) {
-            return setRunning() ? Math.max(0, (now - setStartedAt) / 1000) : 0;
+        long restRemainingSeconds(long elapsedNow) {
+            return Math.max(0, (restUntil - clock.timeAt(elapsedNow) + 999) / 1000);
+        }
+
+        long elapsedSeconds(long elapsedNow) {
+            return Math.max(0, (clock.timeAt(elapsedNow) - startedAt) / 1000);
+        }
+
+        long setElapsedSeconds(long elapsedNow) {
+            return setRunning() ? Math.max(0, (clock.timeAt(elapsedNow) - setStartedAt) / 1000) : 0;
         }
 
         int completedSets(int exerciseIndex) {
@@ -263,7 +285,25 @@ final class Journal {
         return weights.isEmpty() ? Double.NaN : sum / weights.size();
     }
 
-    enum ForecastStatus { WAITING, REACHED, NEEDS_UPDATE, NO_VARIATION, ESTIMATED }
+    enum Direction { UNSET, LOSS, GAIN }
+
+    static final class Goal {
+        final double kg;
+        final Direction direction;
+
+        Goal(double kg, Direction direction) {
+            this.kg = kg;
+            this.direction = direction;
+        }
+
+        // Express both directions as a gap that shrinks to zero on reaching the goal.
+        double gap(double weight) {
+            if (direction == Direction.UNSET) throw new IllegalStateException("Missing goal direction");
+            return direction == Direction.GAIN ? kg - weight : weight - kg;
+        }
+    }
+
+    enum ForecastStatus { NEEDS_DIRECTION, WAITING, REACHED, NEEDS_UPDATE, NO_VARIATION, ESTIMATED }
 
     static final int FORECAST_WINDOW_DAYS = 30;
     static final int MIN_FORECAST_RECORDS = 6;
@@ -300,7 +340,7 @@ final class Journal {
         }
     }
 
-    static Forecast forecast(List<Weight> weights, LocalDate today, double target, LocalDate requestedDeadline) {
+    static Forecast forecast(List<Weight> weights, LocalDate today, Goal goal, LocalDate requestedDeadline) {
         long requestedDays = ChronoUnit.DAYS.between(today, requestedDeadline);
         if (requestedDays < 0 || requestedDays > MAX_FORECAST_DAYS) {
             throw new IllegalArgumentException("Deadline outside forecast horizon");
@@ -314,7 +354,10 @@ final class Journal {
         int maxDays = forecastLimit(span);
         int deadlineDay = (int) Math.min(requestedDays, maxDays);
         LocalDate deadline = today.plusDays(deadlineDay);
-        if (count > 0 && sample.get(count - 1).value <= target) {
+        if (goal.direction == Direction.UNSET) {
+            return new Forecast(ForecastStatus.NEEDS_DIRECTION, count, span, 0, null, maxDays, deadline);
+        }
+        if (count > 0 && goal.gap(sample.get(count - 1).value) <= 0) {
             return new Forecast(ForecastStatus.REACHED, count, span, 0, lastDay, maxDays, deadline);
         }
         if (count < MIN_FORECAST_RECORDS || span < MIN_FORECAST_SPAN_DAYS) {
@@ -347,7 +390,8 @@ final class Journal {
             return new Forecast(ForecastStatus.NO_VARIATION, count, span, weekly, null, maxDays, deadline);
         }
         double todayOffset = ChronoUnit.DAYS.between(start, today) - meanDay;
-        int[] crossings = crossingDays(count, squaredError, variance, meanWeight - target, slope, todayOffset, maxDays);
+        double gapSlope = goal.direction == Direction.GAIN ? -slope : slope;
+        int[] crossings = crossingDays(count, squaredError, variance, goal.gap(meanWeight), gapSlope, todayOffset, maxDays);
         int reached = 0;
         double probability = 0;
         LocalDate estimated = null;

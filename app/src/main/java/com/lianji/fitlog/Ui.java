@@ -9,8 +9,8 @@ import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.text.LineBreaker;
 import android.os.Build;
-import android.text.Layout;
 import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -128,7 +128,7 @@ final class Ui {
         view.setTextSize(size);
         view.setTextColor(color);
         view.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
-        view.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        if (Build.VERSION.SDK_INT >= 29) view.setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE);
         return view;
     }
 

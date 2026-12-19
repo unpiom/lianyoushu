@@ -69,7 +69,7 @@ public final class MainActivity extends Activity {
     private List<Journal.WorkoutDraft> drafts;
     private Journal.Week week;
     private Double todayWeight;
-    private Double goal;
+    private Journal.Goal goal;
     private double weekAverage;
     private int tab = TODAY;
     private int historyLimit = 12;
@@ -385,12 +385,17 @@ public final class MainActivity extends Activity {
         }
 
         LinearLayout target = ui.row();
-        ui.weighted(target, ui.text(getString(R.string.forecast_goal_weight), 14, MUTED, false), 1, 0);
-        TextView goalValue = ui.pill(kg(goal) + " kg", TINT, GREEN);
-        goalValue.setContentDescription(getString(R.string.forecast_goal_weight_a11y, kg(goal)));
-        ui.editNumber(goalValue, getString(R.string.forecast_edit_goal), editors::editGoal);
+        boolean needsDirection = forecast.status == Journal.ForecastStatus.NEEDS_DIRECTION;
+        int goalLabel = needsDirection ? R.string.forecast_goal_weight
+                : goal.direction == Journal.Direction.GAIN ? R.string.forecast_gain : R.string.forecast_loss;
+        ui.weighted(target, ui.text(getString(goalLabel), 14, MUTED, false), 1, 0);
+        Button goalValue = ui.secondary(kg(goal.kg) + " kg", editors::editGoal);
+        goalValue.setContentDescription(getString(R.string.forecast_goal_weight_a11y, getString(goalLabel), kg(goal.kg)));
         target.addView(goalValue);
         ui.add(card, target, 6);
+        if (needsDirection) {
+            ui.add(card, ui.primary(getString(R.string.forecast_choose_direction), editors::editGoal), 8);
+        }
         boolean estimated = forecast.status == Journal.ForecastStatus.ESTIMATED;
         boolean reached = forecast.status == Journal.ForecastStatus.REACHED;
         if (estimated || reached) {
@@ -403,7 +408,8 @@ public final class MainActivity extends Activity {
             if (estimated) {
                 String detail = getString(limited ? R.string.forecast_below_half : R.string.forecast_first_half);
                 String trend = getString(R.string.forecast_weight_trend, forecast.kgPerWeek);
-                ui.add(card, ui.text(detail  + trend, 13, MUTED, false), 5);
+                ui.add(card, ui.text(detail + trend, 13, MUTED, false), 5);
+                ui.add(card, ui.text(getString(R.string.forecast_explanation), 13, MUTED, false), 5);
             }
         }
         return card;
@@ -442,7 +448,8 @@ public final class MainActivity extends Activity {
         ui.padding(card, 16, 12, 13, 12);
         LinearLayout detail = ui.column();
         ui.add(detail, ui.heading(getString(R.string.forecast_probability_title), 18), 0);
-        if (forecast != null) {
+        if (forecast != null && forecast.status != Journal.ForecastStatus.NEEDS_DIRECTION
+                && forecast.status != Journal.ForecastStatus.REACHED) {
             Button selectDate = ui.secondary(getString(R.string.forecast_deadline_button, HEADER_DATE.format(forecast.deadline)),
                     () -> pickForecastDeadline(forecast));
             selectDate.setContentDescription(getString(R.string.forecast_deadline_a11y, FULL_DATE.format(forecast.deadline)));

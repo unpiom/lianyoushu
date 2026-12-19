@@ -79,7 +79,6 @@ public final class DesktopBallService extends Service {
     };
 
     private UsageStatsManager usage;
-    private NotificationManager notifications;
     private KeyguardManager keyguard;
     private PowerManager power;
     private WindowManager windows;
@@ -116,7 +115,7 @@ public final class DesktopBallService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         usage = getSystemService(UsageStatsManager.class);
-        notifications = getSystemService(NotificationManager.class);
+        NotificationManager notifications = getSystemService(NotificationManager.class);
         keyguard = getSystemService(KeyguardManager.class);
         power = getSystemService(PowerManager.class);
         position = getSharedPreferences("desktop_ball_position", MODE_PRIVATE);
@@ -139,13 +138,7 @@ public final class DesktopBallService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (active == null) {
-            Notification notification = notification(READY);
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
-            notificationStatus = READY;
+            showStatus(READY);
             active = this;
         }
         if (intent != null && STOP_ACTION.equals(intent.getAction())) {
@@ -204,7 +197,13 @@ public final class DesktopBallService extends Service {
 
     private void showStatus(String status) {
         if (status.equals(notificationStatus)) return;
-        notifications.notify(NOTIFICATION_ID, notification(status));
+        // Update only this service's ongoing notification, keeping the same ID and type.
+        Notification notification = notification(status);
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
         notificationStatus = status;
     }
 
@@ -364,6 +363,7 @@ public final class DesktopBallService extends Service {
     }
 
     private static int safeInsets() {
+        if (Build.VERSION.SDK_INT < 30) return 0;
         return WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
     }
 

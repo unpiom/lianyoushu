@@ -6,6 +6,8 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.os.SystemClock;
+import android.provider.Settings;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -23,11 +25,13 @@ import java.util.Set;
 final class Store extends SQLiteOpenHelper {
     private static final String CHECK_IN_COLUMNS = "day, plan_id, name, days, minutes, exercises, duration_seconds, set_logs";
     private static final String DRAFT_COLUMNS = "day, plan_id, name, days, minutes, exercises, started_at, "
-            + "rest_seconds, rest_until, set_logs, set_started_at, active_exercise_index";
+            + "rest_seconds, rest_until, set_logs, set_started_at, active_exercise_index, clock_boot, clock_elapsed, clock_time";
+    // If the system cannot supply a boot count, only trust elapsed time in this process.
+    private static final long PROCESS_BOOT = -System.currentTimeMillis();
     private final Context context;
 
     Store(Context context) {
-        super(context, new File(context.getNoBackupFilesDir(), "journal.db").getAbsolutePath(), null, 6);
+        super(context, new File(context.getNoBackupFilesDir(), "journal.db").getAbsolutePath(), null, 7);
         this.context = context.getApplicationContext();
     }
 
@@ -42,6 +46,7 @@ final class Store extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE goal (id INTEGER PRIMARY KEY CHECK (id = 1), kg REAL NOT NULL)");
         createActivityTables(db);
         addWorkoutTiming(db);
+        addDirectionAndClock(db);
         for (Journal.Plan plan : defaultPlans()) {
             db.insertOrThrow("plans", null, planValues(plan));
         }
@@ -67,6 +72,14 @@ final class Store extends SQLiteOpenHelper {
         }
         if (oldVersion < 5) removeLegacyStepData(db);
         if (oldVersion < 6) addWorkoutTiming(db);
+        if (oldVersion < 7) addDirectionAndClock(db);
+    }
+
+    private void addDirectionAndClock(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE goal ADD COLUMN direction TEXT NOT NULL DEFAULT 'UNSET'");
+        db.execSQL("ALTER TABLE workout_drafts ADD COLUMN clock_boot INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("ALTER TABLE workout_drafts ADD COLUMN clock_elapsed INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("ALTER TABLE workout_drafts ADD COLUMN clock_time INTEGER NOT NULL DEFAULT 0");
     }
 
     private void addWorkoutTiming(SQLiteDatabase db) {
@@ -168,16 +181,19 @@ final class Store extends SQLiteOpenHelper {
         getWritableDatabase().delete("waist", "day = ?", new String[]{date.toString()});
     }
 
-    Double goal() {
-        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT kg FROM goal WHERE id = 1", null)) {
-            return cursor.moveToFirst() ? cursor.getDouble(0) : null;
+    Journal.Goal goal() {
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT kg, direction FROM goal WHERE id = 1", null)) {
+            return cursor.moveToFirst() ? new Journal.Goal(cursor.getDouble(0),
+                    Journal.Direction.valueOf(cursor.getString(1))) : null;
         }
     }
 
-    void saveGoal(double kg) {
+    void saveGoal(Journal.Goal goal) {
+        if (goal.direction == Journal.Direction.UNSET) throw new IllegalArgumentException("Missing goal direction");
         ContentValues values = new ContentValues();
         values.put("id", 1);
-        values.put("kg", kg);
+        values.put("kg", goal.kg);
+        values.put("direction", goal.direction.name());
         insertOrReplace("goal", values);
     }
 
@@ -293,10 +309,15 @@ final class Store extends SQLiteOpenHelper {
     }
 
     Journal.WorkoutDraft draft(LocalDate date, long planId) {
+        Journal.WorkoutDraft saved;
         try (Cursor cursor = getReadableDatabase().rawQuery(
                 "SELECT " + DRAFT_COLUMNS + " FROM workout_drafts WHERE day = ? AND plan_id = ?", workoutKey(date, planId))) {
-            return cursor.moveToFirst() ? readDraft(cursor) : null;
+            if (!cursor.moveToFirst()) return null;
+            saved = readDraft(cursor);
         }
+        Journal.WorkoutDraft resumed = saved.resume(bootCount(), SystemClock.elapsedRealtime(), System.currentTimeMillis());
+        if (resumed != saved) checkpoint(resumed);
+        return resumed;
     }
 
     List<Journal.WorkoutDraft> drafts() {
@@ -355,12 +376,34 @@ final class Store extends SQLiteOpenHelper {
         }
     }
 
+    private long bootCount() {
+        try {
+            int count = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+            return count >= 0 ? count : PROCESS_BOOT;
+        } catch (SecurityException unavailable) {
+            return PROCESS_BOOT;
+        }
+    }
+
     private void insertDraft(SQLiteDatabase db, LocalDate date, Journal.Plan plan) {
-        long now = System.currentTimeMillis();
-        long setStartedAt = plan.exercises.isEmpty() ? 0 : now;
-        Journal.WorkoutDraft draft = new Journal.WorkoutDraft(date, plan, now, Journal.WorkoutDraft.DEFAULT_REST_SECONDS,
-                0, Collections.emptyList(), setStartedAt, 0);
+        WorkoutClock clock = new WorkoutClock(bootCount(), SystemClock.elapsedRealtime(), System.currentTimeMillis());
+        Journal.WorkoutDraft draft = Journal.WorkoutDraft.start(date, plan, clock);
         db.insertOrThrow("workout_drafts", null, draftValues(draft));
+    }
+
+    void checkpoint(Journal.WorkoutDraft draft) {
+        // On pause the draft may already have been finished or discarded. Never recreate it.
+        ContentValues values = new ContentValues();
+        putClock(values, draft.clock);
+        getWritableDatabase().update("workout_drafts", values, "day = ? AND plan_id = ? AND started_at = ?",
+                new String[]{draft.date.toString(), Long.toString(draft.plan.id), Long.toString(draft.startedAt)});
+    }
+
+    private static void putClock(ContentValues values, WorkoutClock clock) {
+        WorkoutClock saved = clock.checkpoint(SystemClock.elapsedRealtime());
+        values.put("clock_boot", saved.boot);
+        values.put("clock_elapsed", saved.elapsed);
+        values.put("clock_time", saved.time);
     }
 
     List<String> temporaryNames() {
@@ -458,7 +501,8 @@ final class Store extends SQLiteOpenHelper {
 
     private static Journal.WorkoutDraft readDraft(Cursor cursor) {
         return new Journal.WorkoutDraft(LocalDate.parse(cursor.getString(0)), readPlan(cursor, 1), cursor.getLong(6),
-                cursor.getInt(7), cursor.getLong(8), decodeSets(cursor.getString(9)), cursor.getLong(10), cursor.getInt(11));
+                cursor.getInt(7), cursor.getLong(8), decodeSets(cursor.getString(9)), cursor.getLong(10), cursor.getInt(11),
+                new WorkoutClock(cursor.getLong(12), cursor.getLong(13), cursor.getLong(14)));
     }
 
     private static ContentValues draftValues(Journal.WorkoutDraft draft) {
@@ -471,6 +515,7 @@ final class Store extends SQLiteOpenHelper {
         values.put("set_logs", encodeSets(draft.sets));
         values.put("set_started_at", draft.setStartedAt);
         values.put("active_exercise_index", draft.activeExerciseIndex);
+        putClock(values, draft.clock);
         return values;
     }
 

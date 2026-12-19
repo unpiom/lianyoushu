@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
@@ -91,6 +92,7 @@ public final class WorkoutActivity extends Activity {
 
     @Override protected void onPause() {
         handler.removeCallbacks(tick);
+        if (draft != null) write(() -> store.checkpoint(draft));
         super.onPause();
     }
 
@@ -201,7 +203,7 @@ public final class WorkoutActivity extends Activity {
         row.addView(groupClock);
         ui.add(card, row, 0);
         if (!draft.setRunning() && draft.restUntil > 0) {
-            skip = ui.secondary("跳过休息", () -> save(draft.withRest(draft.restSeconds, 0)));
+            skip = ui.secondary("跳过休息", () -> save(draft.skipRest()));
             ui.add(card, skip, 8);
         } else {
             skip = null;
@@ -210,13 +212,13 @@ public final class WorkoutActivity extends Activity {
     }
 
     private void updateClocks() {
-        long now = System.currentTimeMillis();
+        long now = SystemClock.elapsedRealtime();
         setText(elapsed, Ui.clock(draft.elapsedSeconds(now)));
         if (draft.setRunning()) {
             setText(groupClock, Ui.clock(draft.setElapsedSeconds(now)));
             return;
         }
-        long seconds = Math.max(0, (draft.restUntil - now + 999) / 1000);
+        long seconds = draft.restRemainingSeconds(now);
         setText(groupClock, seconds > 0 ? Ui.clock(seconds) : draft.restUntil == 0 ? "待开始" : "休息结束");
         boolean active = seconds > 0;
         if (skip != null && skip.isEnabled() != active) {
@@ -238,9 +240,7 @@ public final class WorkoutActivity extends Activity {
             if (draft.restSeconds == values[i]) current = i;
         }
         new AlertDialog.Builder(this).setTitle("组间休息时长").setSingleChoiceItems(labels, current, (dialog, index) -> {
-            long now = System.currentTimeMillis();
-            long until = draft.restUntil > now ? now + values[index] * 1000L : draft.restUntil;
-            if (save(draft.withRest(values[index], until))) dialog.dismiss();
+            if (save(draft.changeRest(values[index], SystemClock.elapsedRealtime()))) dialog.dismiss();
         }).setNegativeButton("取消", null).show();
     }
 
@@ -280,7 +280,7 @@ public final class WorkoutActivity extends Activity {
             addSetInput();
         } else {
             String startLabel = draft.sets.isEmpty() ? "开始第一组" : "开始下一组";
-            ui.add(exerciseCard, ui.primary(startLabel, () -> save(draft.startSet(exerciseIndex, System.currentTimeMillis()))), 10);
+            ui.add(exerciseCard, ui.primary(startLabel, () -> save(draft.startSet(exerciseIndex, SystemClock.elapsedRealtime()))), 10);
         }
     }
 
@@ -323,7 +323,7 @@ public final class WorkoutActivity extends Activity {
         error.setVisibility(View.GONE);
         ui.add(exerciseCard, error, 5);
         ui.add(exerciseCard, ui.primary("完成本组", () -> {
-            long completedAt = System.currentTimeMillis();
+            long completedAt = SystemClock.elapsedRealtime();
             String repsText = reps.getText().toString().trim();
             String loadText = load.getText().toString().trim().replace(',', '.');
             Integer performed = repsText.isEmpty() ? null : Editors.integer(reps, 9999);
@@ -380,7 +380,7 @@ public final class WorkoutActivity extends Activity {
     }
 
     private void confirmFinish() {
-        long measured = draft.elapsedSeconds(System.currentTimeMillis());
+        long measured = draft.elapsedSeconds(SystemClock.elapsedRealtime());
         hideKeyboard();
         LinearLayout body = ui.column();
         body.setFocusableInTouchMode(true);

@@ -45,6 +45,8 @@ final class ProbabilityGauge extends View {
     private static String labelFor(Context context, Journal.Forecast forecast) {
         if (forecast == null) return context.getString(R.string.forecast_missing_goal);
         switch (forecast.status) {
+            case NEEDS_DIRECTION:
+                return context.getString(R.string.forecast_missing_direction);
             case WAITING:
                 return forecast.records < Journal.MIN_FORECAST_RECORDS
                         ? context.getString(R.string.forecast_missing_count, Journal.MIN_FORECAST_RECORDS)

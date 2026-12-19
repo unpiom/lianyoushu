@@ -65,8 +65,8 @@ final class MeasurementChart<T extends Journal.Measurement> extends View {
         }
         minimum = markExtremes ? lowest : null;
         maximum = markExtremes ? highest : null;
-        highestLabel = maximum == null ? "" : "最高：" + MainActivity.kg(maximum.value) + " ·";
-        lowestLabel = minimum == null ? "" : "最低：" + MainActivity.kg(minimum.value) + " ·";
+        highestLabel = maximum == null ? "" : "最高：" + MainActivity.kg(maximum.value);
+        lowestLabel = minimum == null ? "" : "最低：" + MainActivity.kg(minimum.value);
         paint.setTextSize(ui.sp(EXTREMUM_TEXT_SP));
         extremumLabelHeight = maximum == null ? 0 : Math.max(textHeight(highestLabel), textHeight(lowestLabel)) + ui.dp(8);
         if (lowest == null) {

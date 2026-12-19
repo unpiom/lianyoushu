@@ -19,6 +19,8 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -110,10 +112,18 @@ final class Editors {
     }
 
     void editGoal() {
-        Double current = store.goal();
+        Journal.Goal current = store.goal();
         Panel panel = new Panel(current == null ? "设置目标体重" : "编辑目标体重");
-        EditText weight = input(panel, "例如 68.0", current == null ? "" : MainActivity.kg(current), DECIMAL, 6);
+        EditText weight = input(panel, "例如 68.0", current == null ? "" : MainActivity.kg(current.kg), DECIMAL, 6);
         field(panel.form, "目标体重（kg）", weight, 0);
+        RadioGroup directions = new RadioGroup(activity);
+        RadioButton loss = goalOption("减重 · 体重不高于目标");
+        RadioButton gain = goalOption("增重 · 体重不低于目标");
+        directions.addView(loss);
+        directions.addView(gain);
+        if (current != null && current.direction == Journal.Direction.LOSS) directions.check(loss.getId());
+        if (current != null && current.direction == Journal.Direction.GAIN) directions.check(gain.getId());
+        ui.add(panel.form, directions, 8);
         if (current != null) {
             ui.add(panel.form, ui.button("移除目标", WHITE, RED, LINE, () -> confirm("移除目标体重",
                     "移除目标后将关闭达标预测。", "移除", RED,
@@ -121,9 +131,25 @@ final class Editors {
         }
         panel.actions("保存", GREEN, () -> {
             Double kg = decimal(weight, panel, "kg");
-            if (kg != null) save(panel, () -> store.saveGoal(kg), "目标已保存");
+            if (kg == null) return;
+            if (directions.getCheckedRadioButtonId() == View.NO_ID) {
+                panel.error("请选择减重或增重。");
+                return;
+            }
+            Journal.Direction direction = gain.isChecked() ? Journal.Direction.GAIN : Journal.Direction.LOSS;
+            save(panel, () -> store.saveGoal(new Journal.Goal(kg, direction)), "目标已保存");
         });
-        panel.show(weight);
+        panel.show(current != null && current.direction == Journal.Direction.UNSET ? null : weight);
+    }
+
+    private RadioButton goalOption(String label) {
+        RadioButton button = new RadioButton(activity);
+        button.setId(View.generateViewId());
+        button.setText(label);
+        button.setTextSize(15);
+        button.setTextColor(TEXT);
+        button.setMinHeight(ui.dp(48));
+        return button;
     }
 
     void editWaist(LocalDate date) {

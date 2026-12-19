@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">练有数</string>
     <string name="update_announcement_title">更新公告</string>
-    <string name="update_notes">1. 「体重 → 记录历史」可以修改当天和以前的体重。记录今日体重时，确认弹窗会提示修改入口。\n\n2. 近 30 天体重曲线显示最高和最低体重的具体数值，标注位于绘图区上下方。</string>
+    <string name="update_notes">1. 调整手机时间时，训练总计时、单组计时和休息倒计时保持连续。\n\n2. 目标体重支持减重和增重。已有目标数值已保留，请在「今天」页选择一次方向。\n\n3. 首页分别显示实测达标和趋势预测。趋势达标概率仅描述趋势线，实际称重可能有波动。</string>
     <string name="check_in_undo">撤销打卡</string>
     <string name="check_in_confirm">确认打卡</string>
     <string name="check_in_lock_hint">确认后无法撤销。</string>
@@ -10,28 +10,32 @@
     <!-- 达标预测与达标概率 -->
     <string name="forecast_title">达标预测</string>
     <string name="forecast_set_goal">设置目标</string>
-    <string name="forecast_setup_hint">设置目标体重后，可以查看预计达标日和所选日期的达标概率。</string>
+    <string name="forecast_setup_hint">选择减重或增重，设置目标体重后即可查看实测进度和趋势预测。</string>
     <string name="forecast_goal_weight">目标体重</string>
-    <string name="forecast_goal_weight_a11y">目标体重 %1$s 公斤</string>
-    <string name="forecast_edit_goal">编辑目标体重</string>
-    <string name="forecast_estimated_date">预计达标日</string>
+    <string name="forecast_gain">增重目标 ≥</string>
+    <string name="forecast_loss">减重目标 ≤</string>
+    <string name="forecast_goal_weight_a11y">编辑%1$s %2$s 公斤</string>
+    <string name="forecast_choose_direction">选择减重或增重</string>
+    <string name="forecast_estimated_date">预计趋势达标日</string>
     <string name="forecast_latest_date">本轮预测截至</string>
-    <string name="forecast_recorded_date">实测达标日</string>
-    <string name="forecast_first_half">概率首次达到 50%</string>
-    <string name="forecast_below_half">到这一天的达标概率低于 50%</string>
+    <string name="forecast_recorded_date">最近一次实测已达标</string>
+    <string name="forecast_first_half">趋势达标概率首次达到 50%</string>
+    <string name="forecast_below_half">截至这一天，趋势达标概率低于 50%</string>
+    <string name="forecast_explanation">最近一次实测尚未达标。下方概率指从今天到所选日期，体重趋势线达到目标的可能性，不代表单次称重结果。</string>
     <string name="forecast_weight_trend">\n体重趋势 %1$+.2f kg/周</string>
-    <string name="forecast_probability_title">达标概率</string>
+    <string name="forecast_probability_title">趋势达标概率</string>
     <string name="forecast_deadline_button">选择日期 %1$s</string>
     <string name="forecast_deadline_a11y">选择截止日，当前为%1$s</string>
-    <string name="forecast_range">近 %1$d 天趋势结合目前时间跨度估算：最远可预测第 %2$d 天后</string>
-    <string name="forecast_probability_a11y">达标概率 %1$s</string>
+    <string name="forecast_range">根据近 %1$d 天的记录，最远可预测到 %2$d 天后</string>
+    <string name="forecast_probability_a11y">趋势达标概率 %1$s</string>
     <string name="forecast_probability_number">%1$d%%</string>
     <string name="forecast_probability_low">&lt;5%</string>
     <string name="forecast_probability_high">&gt;95%</string>
     <string name="forecast_missing_goal">未设置\n目标体重</string>
+    <string name="forecast_missing_direction">请选择\n目标方向</string>
     <string name="forecast_missing_count">记录少于\n%1$d 条</string>
     <string name="forecast_missing_span">跨度不足\n%1$d 天</string>
     <string name="forecast_missing_recent">超过 %1$d 天\n未称重</string>
     <string name="forecast_missing_variation">记录近似\n直线</string>
-    <string name="forecast_reached">已达标</string>
+    <string name="forecast_reached">实测\n已达标</string>
 </resources>
