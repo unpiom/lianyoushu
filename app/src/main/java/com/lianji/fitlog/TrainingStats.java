@@ -36,6 +36,17 @@ final class TrainingStats {
         final Totals total = new Totals();
         int sessions, temporary, timed;
         long seconds;
+
+        void add(Journal.Session session) {
+            sessions++;
+            days.add(session.date);
+            if (session.plan.temporary) temporary++;
+            if (session.durationSeconds != null) {
+                timed++;
+                seconds += session.durationSeconds;
+            }
+            for (Journal.SetLog log : session.sets) total.add(log);
+        }
     }
 
     static final class Movement {
@@ -53,15 +64,8 @@ final class TrainingStats {
         for (Journal.Session session : history) {
             if (!session.done || session.date.isBefore(first) || session.date.isAfter(end)) continue;
             Period period = session.date.isBefore(middle) ? previous : recent;
-            period.sessions++;
-            period.days.add(session.date);
-            if (session.plan.temporary) period.temporary++;
-            if (session.durationSeconds != null) {
-                period.timed++;
-                period.seconds += session.durationSeconds;
-            }
+            period.add(session);
             for (Journal.SetLog log : session.sets) {
-                period.total.add(log);
                 if (log.exerciseIndex < 0 || log.exerciseIndex >= session.plan.exercises.size()) continue;
                 String name = session.plan.exercises.get(log.exerciseIndex).name.trim();
                 Movement movement = movements.computeIfAbsent(name, key -> new Movement());

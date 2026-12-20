@@ -528,7 +528,7 @@ public final class DesktopBallService extends Service {
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
         menu.setBackground(ui.shape(Ui.WHITE, Ui.LINE, 16));
-        ui.add(menu, ui.primary("今日训练", () -> openWorkout(DesktopBall.TODAY_ACTION)), 0);
+        ui.add(menu, ui.primary(MainActivity.flexible(this) ? "训练卡片" : "今日训练", () -> openWorkout(DesktopBall.TODAY_ACTION)), 0);
         ui.add(menu, ui.secondary("临时训练", () -> openWorkout(DesktopBall.TEMPORARY_ACTION)), 4);
         ui.add(menu, ui.button("关闭悬浮球", Ui.BACKGROUND, Ui.MUTED, 0, this::disable), 4);
         menuWidth = Math.min(availableWidth, ui.dp(156));

@@ -38,7 +38,7 @@ final class BackupFiles {
 
     void export() {
         new AlertDialog.Builder(activity).setTitle("导出完整备份")
-                .setMessage("备份包含体重、腰围、目标、每周计划及历史版本、训练打卡、逐组记录、草稿和临时训练名称。\n\n"
+                .setMessage("备份包含体重、腰围、目标、每周计划、独立卡片及历史版本、训练打卡、逐组记录、草稿和临时训练名称。\n\n"
                         + "文件含个人数据，未加密。请保存在可信位置，换机或卸载前请另存到设备外。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("选择保存位置", (dialog, which) -> {
@@ -104,7 +104,7 @@ final class BackupFiles {
     private void confirm(JournalBackup backup, String summary) {
         preview = backup;
         confirmation = new AlertDialog.Builder(activity).setTitle("确认覆盖本机记录？")
-                .setMessage(summary + "\n\n恢复将替换本机所有记录、目标、每周计划和草稿，不会合并。"
+                .setMessage(summary + "\n\n恢复将替换本机所有记录、目标、每周计划、独立卡片和草稿，不会合并。"
                         + "建议先另存当前备份。请只恢复自己可信的文件。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("覆盖并恢复", (dialog, which) -> {
@@ -127,7 +127,8 @@ final class BackupFiles {
                 .format(Instant.ofEpochMilli(backup.createdAt).atZone(ZoneId.systemDefault()));
         return "备份时间  " + date
                 + "\n体重 " + backup.count("weights") + " 条，腰围 " + backup.count("waist") + " 条"
-                + "\n每周计划 " + backup.count("plans") + " 个，历史版本 " + backup.count("plan_versions") + " 个"
+                + "\n每周计划 " + (backup.count("plans") - backup.independentCards()) + " 个，独立卡片 "
+                + backup.independentCards() + " 个，历史版本 " + backup.count("plan_versions") + " 个"
                 + "\n训练打卡 " + backup.count("check_ins") + " 次，草稿 " + backup.count("workout_drafts") + " 份"
                 + "\n目标体重" + (backup.count("goal") == 0 ? "未设置" : "已设置")
                 + "，临时训练名称 " + backup.count("temporary_names") + " 个";

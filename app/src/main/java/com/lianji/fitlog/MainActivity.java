@@ -158,11 +158,21 @@ public final class MainActivity extends Activity {
         if (DesktopBall.onSettingsResult(this, requestCode)) return;
         if (requestCode == WORKOUT_REQUEST && resultCode == RESULT_OK && data != null) {
             trainingSaved(LocalDate.parse(data.getStringExtra(WorkoutActivity.DATE)),
-                    data.getBooleanExtra(WorkoutActivity.TEMPORARY, false));
+                    Journal.Source.valueOf(data.getStringExtra(WorkoutActivity.SOURCE)));
         }
         if (requestCode == Updates.REQUEST_INSTALL_PERMISSION) updates.onInstallPermissionResult();
         planFiles.onActivityResult(requestCode, resultCode, data);
         backupFiles.onActivityResult(requestCode, resultCode, data);
+    }
+
+    static boolean flexible(Context context) {
+        return context.getSharedPreferences("training", MODE_PRIVATE).getBoolean("flexible", false);
+    }
+
+    void chooseMode(boolean flexible) {
+        getSharedPreferences("training", MODE_PRIVATE).edit().putBoolean("flexible", flexible).apply();
+        replaceCentered(headerFrame, header());
+        render(0);
     }
 
     void refresh() {
@@ -249,24 +259,20 @@ public final class MainActivity extends Activity {
             };
         }
         if (target == TRAINING) {
-            List<Journal.Plan> plans = store.plans();
-            List<Journal.WorkoutDraft> drafts = store.drafts();
-            List<Journal.Session> checks = store.checkIns(day, day);
+            boolean flexible = flexible(this);
+            TrainingPage.Data data = new TrainingPage.Data(store, day, flexible);
             return () -> {
-                TrainingPage training = new TrainingPage(this, ui, editors, day, drafts, planFiles);
-                training.show(page, plans, checks);
+                TrainingPage training = new TrainingPage(this, ui, editors, day, data.drafts, planFiles);
+                training.show(page, data);
                 if (returning) return;
                 String action = pendingDesktopAction;
                 pendingDesktopAction = null;
-                if (DesktopBall.TODAY_ACTION.equals(action)) {
-                    List<Journal.Session> scheduled = Journal.sessionsOn(day, plans, checks, drafts);
-                    scheduled.removeIf(session -> session.plan.temporary);
-                    training.openTodayWorkout(scheduled);
-                } else if (DesktopBall.TEMPORARY_ACTION.equals(action)) editors.openTemporaryWorkout();
+                if (DesktopBall.TODAY_ACTION.equals(action)) training.openShortcut(data);
+                else if (DesktopBall.TEMPORARY_ACTION.equals(action)) editors.openTemporaryWorkout();
             };
         }
         Review.Data data = new Review.Data(store, day, selection);
-        return () -> review.show(page, day, data, new TrainingPage(this, ui, editors, day, data.drafts, planFiles));
+        return () -> review.show(page, day, data);
     }
 
     void scrollToHistory(View history) {
@@ -302,7 +308,8 @@ public final class MainActivity extends Activity {
             header.addView(ui.button("补记", TINT, GREEN, 0, editors::pickWeightDate));
         } else if (tab == TRAINING) {
             ui.weighted(header, ui.heading("训练", 26), 1, 0);
-            header.addView(ui.primary("＋ 新建计划", () -> editors.editPlan(null)));
+            header.addView(flexible(this) ? ui.primary("＋ 新建卡片", () -> editors.editCard(null))
+                    : ui.primary("＋ 新建计划", () -> editors.editPlan(null)));
         } else {
             ui.weighted(header, ui.heading("复盘", 26), 1, 0);
             header.addView(ui.secondary("记录腰围", () -> editors.pickDate(LocalDate.now(), editors::editWaist)));
@@ -367,36 +374,32 @@ public final class MainActivity extends Activity {
 
     void startWorkout(Journal.Session session) {
         if (!session.date.equals(LocalDate.now())) return;
-        tasks.write(store -> store.startWorkout(session), () -> openWorkout(session.date, session.plan.id));
+        tasks.change(store -> store.startWorkout(session), this::openWorkout);
     }
 
     void startTemporaryWorkout(String name, Runnable started) {
         LocalDate date = LocalDate.now();
-        tasks.change(store -> store.startTemporaryWorkout(date, name), id -> {
+        tasks.change(store -> store.startTemporaryDraft(date, name), draft -> {
             started.run();
-            openWorkout(date, id);
+            openWorkout(draft);
         });
     }
 
-    void openWorkout(LocalDate date, long planId) {
+    void openWorkout(Journal.WorkoutDraft draft) {
         if (returning) return;
-        Intent intent = new Intent(this, WorkoutActivity.class).putExtra(WorkoutActivity.DATE, date.toString())
-                .putExtra(WorkoutActivity.PLAN, planId);
+        Intent intent = new Intent(this, WorkoutActivity.class).putExtra(WorkoutActivity.DATE, draft.date.toString())
+                .putExtra(WorkoutActivity.PLAN, draft.plan.id).putExtra(WorkoutActivity.SESSION, draft.sessionId);
         startActivityForResult(intent, WORKOUT_REQUEST);
     }
 
-    void trainingSaved(LocalDate date) {
-        trainingSaved(date, false);
-    }
-
-    private void trainingSaved(LocalDate date, boolean temporary) {
+    void trainingSaved(LocalDate date, Journal.Source source) {
         refresh();
         LocalDate day = LocalDate.now();
         LocalDate monday = day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         LocalDate sunday = monday.plusDays(6);
         tasks.read(store -> new Journal.Week(day, store.schedule(monday, sunday),
                 store.checkIns(monday, sunday), store.drafts(monday, sunday)),
-                week -> editors.showCompleted(date, week, temporary), () -> {});
+                week -> editors.showCompleted(date, week, source), () -> {});
     }
 
     static String kg(double value) {

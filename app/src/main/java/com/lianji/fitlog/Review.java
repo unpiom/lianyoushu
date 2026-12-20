@@ -17,8 +17,8 @@ import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 
@@ -28,7 +28,6 @@ final class Review {
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyy年M月", Locale.SIMPLIFIED_CHINESE);
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE);
     private static final DateTimeFormatter RANGE = DateTimeFormatter.ofPattern("M/d", Locale.SIMPLIFIED_CHINESE);
-    private static final int PARTIAL_GREEN = 0xffc7e6cc;
     private final MainActivity activity;
     private final Ui ui;
     private final Editors editors;
@@ -53,12 +52,11 @@ final class Review {
     static final class Data {
         final LocalDate monday, sunday;
         final YearMonth month;
-        final List<Journal.Plan> plans;
-        final List<Journal.WorkoutDraft> drafts;
-        final List<Journal.Session> history, checks;
+        final Map<LocalDate, List<Journal.Session>> byDay = new HashMap<>();
+        final List<Journal.Session> choices = new ArrayList<>();
+        final TrainingStats.Period week = new TrainingStats.Period();
         final List<Journal.Weight> weights;
         final List<Journal.Measurement> waist;
-        final Journal.Week week;
         final TrainingStats stats;
 
         Data(Store store, LocalDate today, LocalDate selected) {
@@ -68,68 +66,72 @@ final class Review {
             LocalDate first = monday.isBefore(month.atDay(1)) ? monday : month.atDay(1);
             LocalDate last = sunday.isAfter(month.atEndOfMonth()) ? sunday : month.atEndOfMonth();
             LocalDate end = sunday.isAfter(today) ? today : sunday;
-            plans = store.schedule(first, last);
-            drafts = store.drafts(first, last);
             LocalDate since = selected.minusDays(27);
-            history = store.checkIns(first.isBefore(since) ? first : since, last);
+            List<Journal.Session> history = store.checkIns(first.isBefore(since) ? first : since, last);
             stats = new TrainingStats(selected, history);
-            checks = new ArrayList<>();
             for (Journal.Session item : history) {
-                if (!item.date.isBefore(monday) && !item.date.isAfter(end)) checks.add(item);
+                byDay.computeIfAbsent(item.date, ignored -> new ArrayList<>()).add(item);
+                if (!item.date.isBefore(monday) && !item.date.isAfter(end)) week.add(item);
             }
-            week = new Journal.Week(selected, plans, checks, drafts);
+            // Historical plans are only suggestions for manual entry. They never supply statistics.
+            List<Journal.WorkoutDraft> drafts = store.drafts(selected, selected);
+            for (Journal.Session scheduled : Journal.sessionsOn(selected, store.schedule(selected, selected), history, drafts)) {
+                if (!scheduled.done && drafts.stream().noneMatch(d -> d.plan.id == scheduled.plan.id))
+                    choices.add(scheduled);
+            }
+            for (Journal.Plan plan : store.cards()) {
+                if (drafts.stream().noneMatch(d -> d.plan.id == plan.id))
+                    choices.add(Journal.Session.card(selected, plan));
+            }
             weights = store.weights(end.minusDays(13), end);
             waist = store.waistReadings(today.minusDays(29), today);
         }
     }
 
-    void show(LinearLayout page, LocalDate today, Data data, TrainingPage training) {
-        ui.add(page, weekCard(today, data.monday, data.sunday, data.checks, data.weights, data.week), 0);
-        ui.add(page, calendar(today, data.month, data.plans, data.history, data.drafts), 13);
-
-        ui.add(page, ui.heading(DAY.format(selected) + "训练", 18), 17);
-        List<Journal.Session> day = Journal.sessionsOn(selected, data.plans, data.history, data.drafts);
-        day.sort(Comparator.comparing(session -> session.done));
-        if (day.isEmpty()) {
-            LinearLayout empty = ui.card();
-            ui.add(empty, ui.text("这天没有训练安排或打卡记录。", 14, MUTED, false), 0);
-            ui.add(page, empty, 8);
+    void show(LinearLayout page, LocalDate today, Data data) {
+        ui.add(page, weekCard(today, data.monday, data.sunday, data.week, data.weights), 0);
+        ui.add(page, calendar(today, data.month, data.byDay), 13);
+        LinearLayout title = ui.row();
+        ui.weighted(title, ui.heading(DAY.format(selected) + "训练", 18), 1, 0);
+        if (!data.choices.isEmpty()) title.addView(ui.secondary("补打卡", () -> {
+            String[] labels = data.choices.stream().map(s -> (s.source == Journal.Source.FIXED ? "当日排期 · " : "卡片 · ")
+                    + s.plan.name + " · " + s.plan.minutes + " 分钟").toArray(String[]::new);
+            new AlertDialog.Builder(activity).setTitle("选择要补记的训练")
+                    .setItems(labels, (dialog, which) -> editors.quickCheckIn(data.choices.get(which)))
+                    .setNegativeButton("取消", null).show();
+        }));
+        ui.add(page, title, 17);
+        List<Journal.Session> day = data.byDay.get(selected);
+        if (day == null) {
+            ui.add(page, ui.text("这天还没有训练记录。", 14, MUTED, false), 8);
         } else {
-            for (Journal.Session session : day) {
-                ui.add(page, session.done ? sessionCard(session) : training.trainingCard(session), 8);
-            }
+            for (Journal.Session session : day) ui.add(page, sessionCard(session), 8);
         }
         ui.add(page, new AnalysisCards(activity, ui).training(data.stats), 13);
         ui.add(page, waistCard(today, data.waist), 13);
     }
 
-    private View weekCard(LocalDate today, LocalDate monday, LocalDate sunday, List<Journal.Session> checks,
-                          List<Journal.Weight> weights, Journal.Week week) {
+    private View weekCard(LocalDate today, LocalDate monday, LocalDate sunday, TrainingStats.Period week,
+                          List<Journal.Weight> weights) {
         LinearLayout card = ui.card();
         LinearLayout title = ui.row();
         ui.weighted(title, ui.heading(today.isAfter(sunday) ? "当周复盘" : "本周复盘", 18), 1, 0);
         title.addView(ui.pill(RANGE.format(monday) + "—" + RANGE.format(sunday), TINT, GREEN));
         ui.add(card, title, 0);
 
-        long elapsed = 0;
-        int timed = 0;
-        for (Journal.Session session : checks) {
-            if (session.durationSeconds != null) {
-                timed++;
-                elapsed += session.durationSeconds;
-            }
-        }
         LinearLayout stats = ui.row();
         stats.setGravity(Gravity.TOP);
-        ui.weighted(stats, metric("完成训练", checks.size() + " 次"), 0.86f, 0);
-        ui.weighted(stats, metric("实际训练时长", timed == 0 ? "—" : Ui.duration(elapsed)), 1.14f, 10);
+        ui.weighted(stats, metric("完成训练", week.sessions + " 次"), 0.86f, 0);
+        ui.weighted(stats, metric("实际训练时长", week.timed == 0 ? "—" : Ui.duration(week.seconds)), 1.14f, 10);
         ui.add(card, stats, 13);
-        if (!week.sessions.isEmpty()) {
-            ui.add(card, ui.text("全周计划完成 " + week.completed() + " / " + week.sessions.size()
-                    + " 次（不含临时训练）", 13, GREEN, true), 8);
-        }
-        if (timed < checks.size()) {
-            ui.add(card, ui.text(timed + " / " + checks.size() + " 次训练有时长记录", 12, MUTED, false), 8);
+        int days = week.days.size();
+        TrainingStats.Totals totals = week.total;
+        ui.add(card, ui.text("训练 " + days + " 天" + (totals.sets == 0 ? "" : " · 已记 " + totals.sets + " 组")
+                + (totals.withReps == 0 ? "" : " · " + totals.reps + " 次动作")
+                + (totals.withVolume == 0 ? "" : " · 负重总量 " + MainActivity.kg(totals.volume) + " kg"),
+                13, GREEN, true), 8);
+        if (week.timed < week.sessions) {
+            ui.add(card, ui.text(week.timed + " / " + week.sessions + " 次训练有时长记录", 12, MUTED, false), 8);
         }
 
         ui.divider(card, 13);
@@ -162,8 +164,7 @@ final class Review {
         return Double.isNaN(kg) ? "—" : MainActivity.kg(kg) + " kg";
     }
 
-    private View calendar(LocalDate today, YearMonth month, List<Journal.Plan> plans, List<Journal.Session> history,
-                          List<Journal.WorkoutDraft> drafts) {
+    private View calendar(LocalDate today, YearMonth month, Map<LocalDate, List<Journal.Session>> byDay) {
         LinearLayout card = ui.card();
         LinearLayout toolbar = ui.row();
         Button previous = ui.secondary("‹", () -> changeMonth(month.minusMonths(1), today));
@@ -196,9 +197,8 @@ final class Review {
                 if (day < 1 || day > month.lengthOfMonth()) cell = new Space(activity);
                 else {
                     LocalDate date = month.atDay(day);
-                    List<Journal.Session> sessions = date.isAfter(today) ? Collections.emptyList()
-                            : Journal.sessionsOn(date, plans, history, drafts);
-                    cell = dayCell(date, today, sessions);
+                    List<Journal.Session> sessions = byDay.get(date);
+                    cell = dayCell(date, today, sessions == null ? 0 : sessions.size());
                 }
                 ui.weighted(row, cell, 1, column == 0 ? 0 : 2);
             }
@@ -207,38 +207,17 @@ final class Review {
         return card;
     }
 
-    private View dayCell(LocalDate date, LocalDate today, List<Journal.Session> sessions) {
+    private View dayCell(LocalDate date, LocalDate today, int completed) {
         boolean active = date.equals(selected);
         boolean future = date.isAfter(today);
         int fill = date.equals(today) ? BACKGROUND : WHITE;
         int color = future ? 0xff87978d : TEXT;
-        String status = future ? "日期尚未到来" : "无训练安排";
-        int planned = 0;
-        int completed = 0;
-        boolean hasTemporary = false;
-        for (Journal.Session session : sessions) {
-            if (session.plan.temporary) {
-                hasTemporary |= session.done;
-            } else {
-                planned++;
-                if (session.done) completed++;
-            }
+        String status = future ? "日期尚未到来" : "没有训练记录";
+        if (!future && completed > 0) {
+            fill = GREEN;
+            color = WHITE;
+            status = "训练 " + completed + " 次";
         }
-        if (planned > 0) {
-            if (completed == planned) {
-                fill = GREEN;
-                color = WHITE;
-                status = "训练计划全部完成";
-            } else if (completed == 0) {
-                fill = RED;
-                color = WHITE;
-                status = "训练计划均未完成";
-            } else {
-                fill = PARTIAL_GREEN;
-                status = "部分训练计划已完成";
-            }
-        }
-        if (hasTemporary) status += "，有临时训练记录";
 
         LinearLayout cell = ui.column();
         cell.setGravity(Gravity.CENTER);
@@ -259,10 +238,7 @@ final class Review {
         number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         cell.addView(number, new LinearLayout.LayoutParams(WRAP, WRAP));
         View selectionDot = new View(activity);
-        if (active || hasTemporary) {
-            int dot = active || fill == GREEN || fill == RED ? color : GREEN;
-            selectionDot.setBackground(ui.shape(dot, 0, 4));
-        }
+        if (active) selectionDot.setBackground(ui.shape(color, 0, 4));
         LinearLayout.LayoutParams spot = new LinearLayout.LayoutParams(ui.dp(5), ui.dp(5));
         spot.topMargin = ui.dp(1);
         cell.addView(selectionDot, spot);
@@ -279,7 +255,6 @@ final class Review {
         LinearLayout card = ui.card();
         LinearLayout title = ui.row();
         ui.weighted(title, ui.heading(session.plan.name, 17), 1, 0);
-        if (session.plan.temporary) title.addView(ui.pill("临时训练", TINT, GREEN));
         ui.add(card, title, 0);
         String duration = session.durationSeconds == null ? "暂无时长记录" : Ui.duration(session.durationSeconds);
         String subtitle = session.sets.isEmpty() ? duration : duration + " · 完成 " + session.sets.size() + " 组";

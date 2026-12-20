@@ -2,6 +2,10 @@ package com.lianji.fitlog;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.widget.EditText;
+import android.view.ViewGroup;
+import org.robolectric.shadows.ShadowDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Looper;
@@ -86,6 +90,92 @@ public class AsyncUiTest {
         }
     }
 
+    @Test public void switchingModesKeepsDraftAndReviewShowsEachWorkout() throws Exception {
+        LocalDate day = LocalDate.now();
+        try (Store store = new Store(RuntimeEnvironment.getApplication())) {
+            Journal.Plan plan = store.cards().get(3);
+            Journal.Session card = Journal.Session.card(day, plan);
+            store.checkIn(card, null);
+            store.checkIn(card, 120L);
+            store.startWorkout(card);
+            try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+                MainActivity activity = controller.get();
+                tab(activity, "训练");
+                awaitText(activity, "每周计划");
+                awaitText(activity, "弹性计划").performClick();
+                awaitText(activity, "今日已练 2 次");
+                awaitText(activity, "＋ 新建卡片");
+                assertTrue(MainActivity.flexible(activity));
+                awaitText(activity, "固定计划").performClick();
+                awaitText(activity, "每周计划");
+                awaitText(activity, "继续训练");
+                awaitText(activity, "弹性计划").performClick();
+                awaitText(activity, "我的训练卡片");
+                assertEquals(4, store.cards().size());
+                tab(activity, "复盘");
+                awaitText(activity, "2 次");
+                awaitText(activity, "暂无时长记录");
+                assertNull(find(activity, "其中临时"));
+                assertNull(find(activity, "继续训练"));
+                assertEquals(2, new Review.Data(store, day, day).byDay.get(day).size());
+            }
+            try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+                tab(controller.get(), "训练");
+                awaitText(controller.get(), "今日已练 2 次");
+                assertEquals(1, store.drafts().size());
+            }
+        }
+    }
+
+    private static void collectInputs(View view, ArrayList<EditText> inputs) {
+        if (view instanceof EditText) inputs.add((EditText) view);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) collectInputs(group.getChildAt(i), inputs);
+        }
+    }
+
+    private static void clickDialog(String label) {
+        ArrayList<View> views = new ArrayList<>();
+        ShadowDialog.getLatestDialog().getWindow().getDecorView()
+                .findViewsWithText(views, label, View.FIND_VIEWS_WITH_TEXT);
+        for (View view : views) {
+            if (view instanceof TextView && label.contentEquals(((TextView) view).getText()) && view.performClick()) return;
+        }
+        fail("Missing action " + label);
+    }
+
+    @Test public void createCardAndQuickCheckWithoutFixedPlan() throws Exception {
+        try (Store store = new Store(RuntimeEnvironment.getApplication())) {
+            for (Journal.Plan plan : store.plans()) store.deletePlan(plan.id);
+            try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+                MainActivity activity = controller.get();
+                tab(activity, "训练");
+                awaitText(activity, "弹性计划").performClick();
+                awaitText(activity, "我的训练卡片");
+                awaitText(activity, "＋ 新建卡片").performClick();
+                Dialog panel = ShadowDialog.getLatestDialog();
+                ArrayList<EditText> inputs = new ArrayList<>();
+                collectInputs(panel.getWindow().getDecorView(), inputs);
+                assertEquals(4, inputs.size());
+                String[] values = {"腿部训练", "35", "深蹲", "3"};
+                for (int i = 0; i < values.length; i++) inputs.get(i).setText(values[i]);
+                clickDialog("保存卡片");
+                awaitText(activity, "腿部训练");
+                assertEquals(1, store.cards().size());
+                assertTrue(store.plans().isEmpty());
+                awaitText(activity, "快速打卡").performClick();
+                clickDialog("确认打卡");
+                awaitText(activity, "今日已练 1 次");
+                LocalDate today = LocalDate.now();
+                Journal.Session saved = store.checkIns(today, today).get(0);
+                assertEquals(Journal.Source.FLEXIBLE, saved.source);
+                assertNull(saved.durationSeconds);
+                assertTrue(saved.sets.isEmpty());
+            }
+        }
+    }
+
     @Test public void backgroundWriteSurvivesCloseButCallbackDoesNot() throws Exception {
         AtomicBoolean delivered = new AtomicBoolean();
         AtomicBoolean worker = new AtomicBoolean();
@@ -109,6 +199,29 @@ public class AsyncUiTest {
             reader.close();
             assertTrue(worker.get());
             assertFalse(delivered.get());
+        }
+    }
+
+    @Test public void recreatedCardActivityCannotResumeReplacementDraft() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        LocalDate day = LocalDate.now();
+        try (Store store = new Store(context)) {
+            Journal.Session card = Journal.Session.card(day, store.cards().get(0));
+            Journal.WorkoutDraft first = store.startWorkout(card);
+            Intent intent = new Intent(context, WorkoutActivity.class).putExtra(WorkoutActivity.DATE, day.toString())
+                    .putExtra(WorkoutActivity.PLAN, card.plan.id).putExtra(WorkoutActivity.SESSION, first.sessionId);
+            try (ActivityController<WorkoutActivity> controller = Robolectric.buildActivity(WorkoutActivity.class, intent).setup()) {
+                awaitText(controller.get(), "完成本组");
+                controller.recreate();
+                awaitText(controller.get(), "完成本组");
+                assertEquals(first.sessionId, store.draft(day, card.plan.id).sessionId);
+            }
+            store.finishWorkout(first, 90);
+            Journal.WorkoutDraft replacement = store.startWorkout(card);
+            try (ActivityController<WorkoutActivity> stale = Robolectric.buildActivity(WorkoutActivity.class, intent).setup()) {
+                await("old activity closed", stale.get()::isFinishing);
+                assertEquals(replacement.sessionId, store.draft(day, card.plan.id).sessionId);
+            }
         }
     }
 

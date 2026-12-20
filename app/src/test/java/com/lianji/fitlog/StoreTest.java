@@ -172,6 +172,85 @@ public class StoreTest {
         assertEquals(1, week(day).completed());
     }
 
+    @Test public void flexibleRepeatAndStaleDraftAreIsolated() {
+        Journal.Session fixed = week(day).on(day).get(0);
+        Journal.Session card = Journal.Session.card(day, fixed.plan);
+        store.startWorkout(card);
+        Journal.WorkoutDraft first = store.draft(day, card.plan.id);
+        store.startWorkout(fixed);
+        assertEquals(first.sessionId, store.draft(day, card.plan.id).sessionId);
+        store.finishWorkout(first.completeSet(8, 20.0, SystemClock.elapsedRealtime()), 100);
+        assertThrows(IllegalStateException.class, () -> store.checkIn(fixed, null));
+        store.startWorkout(card);
+        assertThrows(IllegalStateException.class, () -> store.saveDraft(first));
+        assertThrows(IllegalStateException.class, () -> store.finishWorkout(first, 100));
+        store.checkpoint(first);
+        Journal.WorkoutDraft second = store.draft(day, card.plan.id);
+        assertNotEquals(first.sessionId, second.sessionId);
+        assertNull(store.draft(day, card.plan.id, first.sessionId));
+        assertEquals(second.sessionId, store.draft(day, card.plan.id, second.sessionId).sessionId);
+        store.finishWorkout(second.completeSet(9, 25.0, SystemClock.elapsedRealtime()), 120);
+        assertEquals(9, store.previousSets(card.plan.exercises.get(0).name, day).get(0).reps.intValue());
+        store.checkIn(card, null);
+        List<Journal.Session> checks = store.checkIns(day, day);
+        assertEquals(3, checks.size());
+        assertEquals(first.sessionId, checks.get(0).sessionId);
+        assertEquals(Journal.Source.FLEXIBLE, checks.get(0).source);
+        assertEquals(1, week(day).completed());
+        assertEquals(1, week(day).on(day).size());
+        assertFalse(week(day).on(day.plusDays(1)).get(0).done);
+        TrainingStats.Period totals = new TrainingStats(day, checks).recent;
+        assertEquals(1, totals.days.size());
+        assertEquals(3, totals.sessions);
+        assertEquals(220, totals.seconds);
+        assertEquals(2, totals.total.sets);
+    }
+
+    @Test public void independentCardSurvivesResetWithoutCreatingSchedule() {
+        Journal.Plan fixed = store.plans().get(3);
+        store.savePlan(plan(0, fixed.name, 0));
+        Journal.Plan free = store.cards().get(4);
+        store.checkIn(Journal.Session.card(day, free), null);
+        assertEquals(0, week(day).completed());
+        store.resetPlans();
+        assertEquals(4, store.plans().size());
+        assertEquals(5, store.cards().size());
+        store.savePlan(plan(free.id, "改名", 0));
+        assertEquals(day, store.lastTrained(day).get(free.id));
+        assertEquals(fixed.name, store.checkIns(day, day).get(0).plan.name);
+        store.startWorkout(Journal.Session.card(day, free));
+        store.deletePlan(free.id);
+        LocalDate start = day;
+        day = day.plusDays(1);
+        store.finishWorkout(store.draft(start, free.id), 60);
+        assertEquals(2, store.checkIns(start, start).size());
+        assertTrue(store.checkIns(day, day).isEmpty());
+        assertEquals(0, week(day).completed());
+    }
+
+    @Test public void detachPreservesHistoryButDoesNotShareIndependentCards() throws Exception {
+        Journal.Plan linked = store.plans().get(3);
+        LocalDate before = day;
+        day = day.plusDays(1);
+        store.savePlan(new Journal.Plan(linked.id, linked.name, 0, linked.minutes, linked.exercises));
+        assertEquals(3, store.plans().size());
+        assertEquals(4, store.cards().size());
+        assertEquals(3, PlanFiles.decode(new java.io.ByteArrayInputStream(PlanFiles.encode(store.plans()))).size());
+        assertEquals(1, week(before).on(before).size());
+        assertTrue(week(day).on(day).isEmpty());
+        store.checkIn(Journal.Session.card(day, store.cards().get(3)), null);
+        assertEquals(0, week(day).completed());
+        store.savePlan(plan(linked.id, "改名后的卡片", 0));
+        store.resetPlans();
+        assertEquals(5, store.cards().size());
+        assertEquals(4, store.plans().size());
+        try (JournalBackup backup = JournalBackup.read(context, export())) {
+            backup.restore(store);
+        }
+        assertEquals(1, week(before).on(before).size());
+        assertEquals(day, store.lastTrained(day).get(linked.id));
+    }
+
     private File export() throws IOException {
         File file = File.createTempFile("test", ".lysb", context.getCacheDir());
         try (FileOutputStream out = new FileOutputStream(file)) {
@@ -250,7 +329,7 @@ public class StoreTest {
         original[original.length - 1] ^= 1;
         Files.write(source.toPath(), original);
         assertThrows(IOException.class, () -> JournalBackup.read(context, source));
-        original[7] = 2;
+        original[7] = 3;
         Files.write(source.toPath(), original);
         assertThrows(JournalBackup.UnsupportedVersion.class, () -> JournalBackup.read(context, source));
         assertEquals(66, store.weight(day).value, 0);
@@ -289,6 +368,30 @@ public class StoreTest {
         assertEquals(1, DatabaseUtils.queryNumEntries(db, "temporary_workout_counter"));
     }
 
+    @Test public void failedV9MigrationLeavesOriginalTablesAndCanRetry() {
+        store.getWritableDatabase();
+        store.close();
+        SQLiteDatabase.deleteDatabase(journal);
+        try (SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(journal, null)) {
+            legacySchema(db, 9);
+            db.setVersion(9);
+            // Force the migration to fail after both renames and dropping the old index.
+            db.execSQL("CREATE INDEX checks_day ON weights(day)");
+        }
+        assertThrows(SQLiteException.class, () -> store.getWritableDatabase());
+        try (SQLiteDatabase db = SQLiteDatabase.openOrCreateDatabase(journal, null)) {
+            assertEquals(9, db.getVersion());
+            assertEquals(1, DatabaseUtils.queryNumEntries(db, "check_ins"));
+            assertEquals(1, DatabaseUtils.queryNumEntries(db, "exercise_history"));
+            assertEquals(1, DatabaseUtils.queryNumEntries(db, "workout_drafts"));
+            db.execSQL("DROP INDEX checks_day");
+        }
+        assertEquals(10, store.getWritableDatabase().getVersion());
+        assertEquals(12, store.previousSets("划船", day).get(0).reps.intValue());
+        assertTrue(store.drafts().get(0).setRunning());
+    }
+
+    @Test public void migrateFrom180() throws Exception { checkUpgrade(9); }
     @Test public void migrateFirstSchema() throws Exception { checkUpgrade(1); }
     @Test public void migrateStepTrackingSchema() throws Exception { checkUpgrade(2); }
     @Test public void migrateBeforeTemporaryWorkouts() throws Exception { checkUpgrade(5); }
@@ -306,7 +409,7 @@ public class StoreTest {
         }
         // Exercise the production SQLiteOpenHelper upgrade path and reopen the migrated file.
         SQLiteDatabase db = store.getWritableDatabase();
-        assertEquals(9, db.getVersion());
+        assertEquals(10, db.getVersion());
         assertEquals(expected, schema(db));
         assertEquals("ok", DatabaseUtils.stringForQuery(db, "PRAGMA integrity_check", null));
         store.close();
@@ -390,6 +493,11 @@ public class StoreTest {
                     + " CHECK(effective_from < effective_until), PRIMARY KEY(plan_id, effective_from))");
             db.execSQL("CREATE INDEX plan_versions_until ON plan_versions(effective_until)");
         }
+        if (version == 9) {
+            db.execSQL("CREATE TABLE exercise_history(exercise TEXT, day TEXT, finished_at INTEGER, plan_id INTEGER,"
+                    + "PRIMARY KEY(exercise,day,finished_at,plan_id)) WITHOUT ROWID");
+            db.execSQL("INSERT INTO exercise_history VALUES ('划船',?,5000,17)", new Object[]{day.toString()});
+        }
         if (version == 1) return;
         if (version < 5) {
             db.execSQL("CREATE TABLE manual_steps(day TEXT PRIMARY KEY NOT NULL, count INTEGER NOT NULL)");
@@ -412,6 +520,51 @@ public class StoreTest {
             db.execSQL("INSERT INTO temporary_workout_counter VALUES(-2)");
             db.execSQL("INSERT INTO temporary_names VALUES('旧名称',3000)");
         }
+    }
+
+    @Test public void legacyBackupImportsCompletedAndRunningWorkouts() throws Exception {
+        // Independent v1 stream containing plan 8, a timed set and a running draft.
+        byte[] bytes = Base64.getDecoder().decode("TFlTQgAAAAEAAAGFaqDIAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAIAAAABUJlbmNoAAAAAAAAAH8AAAAAAA"
+                + "AAKAAAABtbeyJuYW1lIjoiYmVuY2giLCJzZXRzIjoyfV0AAAAKMjAyMy0wMS0wMQAAAAAAAAABAAAACjIwMjQtMDEtMDUA"
+                + "AAAAAAAACAAAAAVCZW5jaAAAAAAAAAB/AAAAAAAAACgAAAAbW3sibmFtZSI6ImJlbmNoIiwic2V0cyI6Mn1dAAAAAAAAAH"
+                + "gAAAANW1swLDgsMjUsNjBdXQAAAAAAADqYAAAAAQAAAAoyMDI0LTAxLTA2AAAAAAAAAAgAAAAFQmVuY2gAAAAAAAAAfwAA"
+                + "AAAAAAAoAAAAG1t7Im5hbWUiOiJiZW5jaCIsInNldHMiOjJ9XQAAAAAAACcQAAAAAAAAADwAAAAAAAAAAAAAAAJbXQAAAA"
+                + "AAACcQAAAAAAAAAAAAAAAAAABOIAAAAAAAAAAB///////////O5WP2lA0zZDf6uWS1lc8Rtc59g6Wc23Lapd6IexV80Q==");
+        File file = File.createTempFile("legacy", ".lysb", context.getCacheDir());
+        Files.write(file.toPath(), bytes);
+        try (JournalBackup backup = JournalBackup.read(context, file)) {
+            backup.restore(store);
+        }
+        Journal.Session old = store.checkIns(day.minusDays(1), day).get(0);
+        assertEquals(Journal.Source.FIXED, old.source);
+        assertEquals(8, store.previousSets("bench", day).get(0).reps.intValue());
+        Journal.WorkoutDraft active = store.draft(day, 8);
+        assertNotEquals(old.sessionId, active.sessionId);
+        assertTrue(active.setRunning());
+        assertEquals(10000, active.clock.time - active.startedAt);
+    }
+
+    @Test public void versionTwoPreservesRepeatAndPendingCardAndRejectsDuplicateId() throws Exception {
+        store.savePlan(plan(0, "独立", 0));
+        Journal.Plan card = store.cards().get(4);
+        store.checkIn(Journal.Session.card(day, card), null);
+        store.checkIn(Journal.Session.card(day, card), 123L);
+        store.startWorkout(Journal.Session.card(day, card));
+        String active = store.draft(day, card.id).sessionId;
+        File file = export();
+        assertEquals(2, Files.readAllBytes(file.toPath())[7]);
+        store.deletePlan(card.id);
+        try (JournalBackup backup = JournalBackup.read(context, file)) {
+            assertEquals(1, backup.independentCards());
+            backup.restore(store);
+        }
+        assertEquals(5, store.cards().size());
+        assertEquals(active, store.draft(day, card.id).sessionId);
+        assertEquals(2, store.checkIns(day, day).size());
+        assertEquals(Journal.Source.FLEXIBLE, store.draft(day, card.id).source);
+        store.getWritableDatabase().execSQL("UPDATE workout_drafts SET session_id=(SELECT session_id FROM check_ins LIMIT 1)");
+        File corrupt = export();
+        assertThrows(IOException.class, () -> JournalBackup.read(context, corrupt));
     }
 
     @Test public void fixedFormatOneFixtureSurvivesReaderAndSchemaChanges() throws Exception {

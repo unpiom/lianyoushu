@@ -73,7 +73,7 @@ final class AnalysisCards {
         LinearLayout card = ui.card();
         ui.add(card, ui.heading("近 28 天训练分析", 18), 0);
         LocalDate end = stats.end;
-        ui.add(card, ui.text("截至 " + MainActivity.FULL_DATE.format(end) + "，含临时训练", 13, MUTED, false), 5);
+        ui.add(card, ui.text("截至 " + MainActivity.FULL_DATE.format(end), 13, MUTED, false), 5);
         TrainingStats.Period a = stats.previous, b = stats.recent;
         if (a.sessions + b.sessions == 0) {
             ui.add(card, ui.text("这段时间还没有已完成的训练。", 14, MUTED, false), 12);
@@ -83,7 +83,6 @@ final class AnalysisCards {
         ui.divider(card, 8);
         row(card, "训练天数", String.valueOf(a.days.size()), String.valueOf(b.days.size()));
         row(card, "打卡次数", String.valueOf(a.sessions), String.valueOf(b.sessions));
-        row(card, "其中临时", String.valueOf(a.temporary), String.valueOf(b.temporary));
         row(card, "已记时长", time(a), time(b));
         totals(card, a.total, b.total);
         ui.divider(card, 11);
@@ -121,7 +120,7 @@ final class AnalysisCards {
     }
 
     private void totals(LinearLayout card, TrainingStats.Totals a, TrainingStats.Totals b) {
-        row(card, "已记组数", String.valueOf(a.sets), String.valueOf(b.sets));
+        row(card, "已记组数", a.sets == 0 ? "—" : String.valueOf(a.sets), b.sets == 0 ? "—" : String.valueOf(b.sets));
         row(card, "动作次数", a.withReps == 0 ? "—" : String.valueOf(a.reps),
                 b.withReps == 0 ? "—" : String.valueOf(b.reps));
         row(card, "负重总量", a.withVolume == 0 ? "—" : kg(a.volume) + " kg",

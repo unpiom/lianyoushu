@@ -1,5 +1,6 @@
 package com.lianji.fitlog;
 
+import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.Dialog;
 import android.content.DialogInterface;
@@ -193,7 +194,7 @@ final class Editors {
             } else {
                 tasks.write(store -> store.checkIn(session, hasMinutes ? duration * 60L : null), () -> {
                     panel.dialog.dismiss();
-                    activity.trainingSaved(session.date);
+                    activity.trainingSaved(session.date, session.source);
                 });
             }
         });
@@ -205,7 +206,26 @@ final class Editors {
     }
 
     void editPlan(Journal.Plan plan, int numberField) {
-        Panel panel = new Panel(plan == null ? "新建训练计划" : "编辑训练计划");
+        editTemplate(plan, numberField, false);
+    }
+
+    void editCard(Journal.Plan plan) {
+        editTemplate(plan, PLAN_OVERVIEW, true);
+    }
+
+    void manageCard(Journal.Plan plan) {
+        boolean linked = plan.days != 0;
+        new AlertDialog.Builder(activity).setTitle(plan.name)
+                .setItems(new String[]{linked ? "编辑原计划" : "编辑卡片", "另存为独立卡片"}, (dialog, which) -> {
+                    if (which == 1) editCard(new Journal.Plan(0, plan.name, 0, plan.minutes, plan.exercises));
+                    else if (linked) editPlan(plan);
+                    else editCard(plan);
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void editTemplate(Journal.Plan plan, int numberField, boolean card) {
+        boolean creating = plan == null || plan.id == 0;
+        Panel panel = new Panel((creating ? "新建" : "编辑") + (card ? "训练卡片" : "训练计划"));
         if (plan == null) {
             Button temporary = ui.secondary("临时训练", () -> openTemporaryWorkout(panel));
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(WRAP, WRAP);
@@ -213,25 +233,27 @@ final class Editors {
             panel.header.addView(temporary, size);
         }
         EditText name = input(panel, "例如 全身力量", plan == null ? "" : plan.name, InputType.TYPE_CLASS_TEXT, 40);
-        field(panel.form, "计划名称", name, 0);
-        ui.add(panel.form, ui.text("训练日（每周重复）", 14, TEXT, true), 12);
-        LinearLayout days = ui.row();
+        field(panel.form, card ? "卡片名称" : "计划名称", name, 0);
         List<Button> dayButtons = new ArrayList<>();
-        int initialDays = plan == null ? Journal.dayBit(LocalDate.now().getDayOfWeek()) : plan.days;
-        for (DayOfWeek day : DayOfWeek.values()) {
-            int index = day.getValue() - 1;
-            Button button = ui.button("周" + MainActivity.DAYS[index], BACKGROUND, MUTED, 0, () -> {});
-            button.setTextSize(12);
-            ui.padding(button, 0, 6, 0, 6);
-            setDay(button, (initialDays & Journal.dayBit(day)) != 0);
-            button.setOnClickListener(view -> {
-                setDay(button, !button.isSelected());
-                panel.error("");
-            });
-            ui.weighted(days, button, 1, index == 0 ? 0 : 3);
-            dayButtons.add(button);
+        if (!card) {
+            ui.add(panel.form, ui.text("训练日（每周重复）", 14, TEXT, true), 12);
+            LinearLayout days = ui.row();
+            int initialDays = plan == null ? Journal.dayBit(LocalDate.now().getDayOfWeek()) : plan.days;
+            for (DayOfWeek day : DayOfWeek.values()) {
+                int index = day.getValue() - 1;
+                Button button = ui.button("周" + MainActivity.DAYS[index], BACKGROUND, MUTED, 0, () -> {});
+                button.setTextSize(12);
+                ui.padding(button, 0, 6, 0, 6);
+                setDay(button, (initialDays & Journal.dayBit(day)) != 0);
+                button.setOnClickListener(view -> {
+                    setDay(button, !button.isSelected());
+                    panel.error("");
+                });
+                ui.weighted(days, button, 1, index == 0 ? 0 : 3);
+                dayButtons.add(button);
+            }
+            ui.add(panel.form, days, 5);
         }
-        ui.add(panel.form, days, 5);
         EditText minutes = input(panel, "例如 35", plan == null ? "" : Integer.toString(plan.minutes), INTEGER, 4);
         field(panel.form, "训练时长（分钟）", minutes, 12);
 
@@ -249,16 +271,25 @@ final class Editors {
         if (plan == null) addExercise(panel, exerciseList, fields, null);
         else for (Journal.Exercise exercise : plan.exercises) addExercise(panel, exerciseList, fields, exercise);
 
-        if (plan != null) {
-            ui.add(panel.form, ui.button("删除计划", WHITE, RED, LINE, () -> confirm("删除训练计划",
-                    "从今天起停止安排这项训练。以往排期、打卡和训练草稿会保留。", "删除", RED,
-                    () -> save(panel, store -> store.deletePlan(plan.id), "计划已删除"))), 11);
+        if (!creating) {
+            ui.add(panel.form, ui.button(card ? "删除卡片" : "删除计划", WHITE, RED, LINE, () -> {
+                AlertDialog.Builder prompt = new AlertDialog.Builder(activity)
+                        .setTitle(card ? "删除训练卡片？" : "删除固定计划？")
+                        .setMessage(card ? "已有打卡和训练草稿会保留。" : "停止排期并移除关联卡片。以往排期、打卡和草稿会保留。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("删除", (dialog, which) ->
+                                save(panel, store -> store.deletePlan(plan.id), card ? "卡片已删除" : "计划已删除"));
+                if (!card) prompt.setNeutralButton("仅取消排期，保留卡片", (dialog, which) ->
+                        save(panel, store -> store.savePlan(new Journal.Plan(plan.id, plan.name, 0,
+                                plan.minutes, plan.exercises)), "已保留为独立卡片"));
+                prompt.show();
+            }), 11);
         }
-        panel.actions("保存计划", GREEN, () -> {
+        panel.actions(card ? "保存卡片" : "保存计划", GREEN, () -> {
             panel.error("");
             String title = name.getText().toString().trim();
             if (title.isEmpty()) {
-                panel.error("请输入计划名称。");
+                panel.error(card ? "请输入卡片名称。" : "请输入计划名称。");
                 name.requestFocus();
                 return;
             }
@@ -266,7 +297,7 @@ final class Editors {
             for (int i = 0; i < dayButtons.size(); i++) {
                 if (dayButtons.get(i).isSelected()) mask |= Journal.dayBit(DayOfWeek.of(i + 1));
             }
-            if (mask == 0) {
+            if (!card && mask == 0) {
                 panel.error("请选择至少一个训练日。");
                 return;
             }
@@ -297,7 +328,7 @@ final class Editors {
                 exercises.add(new Journal.Exercise(exercise, sets));
             }
             Journal.Plan updated = new Journal.Plan(plan == null ? 0 : plan.id, title, mask, duration, exercises);
-            save(panel, store -> store.savePlan(updated), "训练计划已保存");
+            save(panel, store -> store.savePlan(updated), card ? "训练卡片已保存" : "训练计划已保存");
         });
         EditText focus = numberField == PLAN_MINUTES ? minutes : null;
         if (numberField >= 0) focus = fields.get(numberField).sets;
@@ -306,7 +337,7 @@ final class Editors {
 
     void resetPlans() {
         confirm("重置训练计划",
-                "从今天起用内置计划替换当前每周计划。\n以往排期、打卡和训练草稿会保留。",
+                "从今天起用内置计划替换当前每周计划，独立卡片不受影响。\n以往排期、打卡和训练草稿会保留。",
                 "确认重置", RED, () -> tasks.write(Store::resetPlans, () -> {
                     activity.refresh();
                     Toast.makeText(activity, "已恢复内置训练计划", Toast.LENGTH_SHORT).show();
@@ -443,18 +474,18 @@ final class Editors {
         button.setTextColor(active ? WHITE : MUTED);
     }
 
-    void showCompleted(LocalDate date, Journal.Week week, boolean temporary) {
+    void showCompleted(LocalDate date, Journal.Week week, Journal.Source source) {
         Panel panel = new Panel("恭喜打卡成功！");
         LinearLayout summary = ui.row();
         FrameLayout badge = new FrameLayout(activity);
         badge.setBackground(ui.shape(LIME, 0, 15));
         badge.addView(ui.icon(Icon.CHECK, FOREST, 26), new FrameLayout.LayoutParams(ui.dp(26), ui.dp(26), Gravity.CENTER));
         summary.addView(badge, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)));
-        boolean currentWeek = !temporary && !date.isBefore(week.start);
+        boolean currentWeek = source == Journal.Source.FIXED && !date.isBefore(week.start);
         int count = week.completed();
         int total = week.sessions.size();
         String encouragement = "又完成了一次训练！";
-        if (temporary) encouragement = "临时训练已完成！";
+        if (source == Journal.Source.TEMPORARY) encouragement = "临时训练已完成！";
         else if (currentWeek && total > 0 && count == total) encouragement = "本周训练全部完成！";
         ui.weighted(summary, ui.heading(encouragement, 17), 1, 13);
         ui.add(panel.form, summary, 4);

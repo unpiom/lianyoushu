@@ -139,9 +139,8 @@ final class TodayPage {
             ui.add(card, ui.text(activity.getString(label), 13, MUTED, false), 10);
             ui.add(card, ui.text(FULL_DATE.format(date), 22, GREEN, true), 3);
             if (estimated) {
-                String detail = activity.getString(limited ? R.string.forecast_below_half : R.string.forecast_first_half);
                 String trend = activity.getString(R.string.forecast_weight_trend, forecast.kgPerWeek);
-                ui.add(card, ui.text(detail + trend, 13, MUTED, false), 5);
+                ui.add(card, ui.text(trend, 13, MUTED, false), 5);
                 ui.add(card, ui.text(activity.getString(R.string.forecast_explanation), 13, MUTED, false), 5);
             }
         }

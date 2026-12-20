@@ -27,7 +27,7 @@ final class BackupValidation {
         if (!valid) throw new IOException("Invalid journal data");
     }
 
-    static void checkSnapshot(SQLiteDatabase db, long createdAt, long sequence) throws IOException {
+    static void checkSnapshot(SQLiteDatabase db, long createdAt, long sequence, int version) throws IOException {
         require(createdAt > 0 && createdAt <= MAX_TIME && sequence >= 0 && sequence <= MAX_ID);
         require(DatabaseUtils.queryNumEntries(db, "temporary_workout_counter") == 1);
         long next = DatabaseUtils.longForQuery(db, "SELECT next_id FROM temporary_workout_counter", null);
@@ -51,14 +51,21 @@ final class BackupValidation {
                 require(id != 0 && id > next && id <= sequence);
             }
         }
-        require(DatabaseUtils.longForQuery(db, "SELECT COUNT(*) FROM check_ins JOIN workout_drafts USING(day, plan_id)", null) == 0);
+        require(DatabaseUtils.longForQuery(db, "SELECT COUNT(*) FROM check_ins JOIN workout_drafts USING(session_id)", null) == 0);
+        // A completed workout and another flexible draft for the same card can coexist in v2.
+        require(DatabaseUtils.longForQuery(db, "SELECT COUNT(*) FROM check_ins JOIN workout_drafts AS d USING(day,plan_id)"
+                + (version == 1 ? "" : " WHERE d.source_type = 'FIXED'"), null) == 0);
+        try (Cursor fixed = db.rawQuery("SELECT 1 FROM check_ins WHERE source_type = 'FIXED' "
+                + "GROUP BY day,plan_id HAVING COUNT(*) > 1 LIMIT 1", null)) {
+            require(!fixed.moveToFirst());
+        }
         try (Cursor ids = db.rawQuery("SELECT plan_id FROM (SELECT plan_id FROM check_ins WHERE plan_id < 0 "
                 + "UNION ALL SELECT plan_id FROM workout_drafts WHERE plan_id < 0) GROUP BY plan_id HAVING COUNT(*) > 1", null)) {
             require(!ids.moveToFirst());
         }
     }
 
-    static void checkRow(String table, ContentValues row) throws IOException {
+    static void checkRow(String table, ContentValues row, int version) throws IOException {
         try {
             if (row.containsKey("day")) date(row.getAsString("day"));
             if (row.containsKey("name")) name(row.get("name"));
@@ -80,18 +87,18 @@ final class BackupValidation {
                     break;
                 case "plan_versions":
                     require(date(row.getAsString("effective_from")).isBefore(date(row.getAsString("effective_until"))));
-                    checkPlan(row, false);
+                    checkPlan(row, false, version >= 2);
                     break;
                 case "plans":
-                    checkPlan(row, false);
+                    checkPlan(row, false, version >= 2);
                     break;
                 case "check_ins":
-                    checkPlan(row, row.getAsLong("plan_id") < 0);
+                    checkWorkout(row);
                     if (row.get("duration_seconds") != null) range(row, "duration_seconds", 0, MAX_TIME / 1000);
                     range(row, "finished_at", 0, MAX_TIME);
                     break;
                 case "workout_drafts":
-                    int count = checkPlan(row, row.getAsLong("plan_id") < 0);
+                    int count = checkWorkout(row);
                     range(row, "active_exercise_index", 0, Math.max(0, count - 1));
                     range(row, "started_at", 1, MAX_TIME);
                     range(row, "clock_time", row.getAsLong("started_at"), MAX_TIME);
@@ -148,8 +155,16 @@ final class BackupValidation {
         return new JSONArray(json);
     }
 
-    private static int checkPlan(ContentValues row, boolean temporary) throws JSONException, IOException {
-        range(row, "days", temporary ? 0 : 1, temporary ? 0 : 127);
+    private static int checkWorkout(ContentValues row) throws JSONException, IOException {
+        require(row.getAsString("session_id").matches("[0-9a-f]{32}"));
+        Journal.Source source = Journal.Source.valueOf(row.getAsString("source_type"));
+        boolean temporary = source == Journal.Source.TEMPORARY;
+        require(temporary == (row.getAsLong("plan_id") < 0));
+        return checkPlan(row, temporary, source == Journal.Source.FLEXIBLE);
+    }
+
+    private static int checkPlan(ContentValues row, boolean temporary, boolean allowCard) throws JSONException, IOException {
+        range(row, "days", temporary || allowCard ? 0 : 1, temporary ? 0 : 127);
         range(row, "minutes", temporary ? 0 : 1, temporary ? 0 : 1440);
         JSONArray exercises = array(row.getAsString("exercises"));
         int count = exercises.length();

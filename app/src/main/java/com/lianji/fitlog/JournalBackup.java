@@ -26,12 +26,12 @@ import java.security.NoSuchAlgorithmException;
 /** A versioned logical snapshot. No database pages, SQL, table names or device clock IDs come from the file. */
 final class JournalBackup implements AutoCloseable {
     private static final int MAGIC = 0x4c595342; // LYSB
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static final int MAX_BYTES = 128 * 1024 * 1024;
     private static final int MAX_TEXT = 768 * 1024;
 
     // Frozen v1 wire order, independent of SQLite column order and application version.
-    private static final Table[] TABLES = {
+    private static final Table[] V1 = {
             new Table("weights", "day,kg,locked"),
             new Table("waist", "day,cm"),
             new Table("goal", "id,kg,direction"),
@@ -44,6 +44,20 @@ final class JournalBackup implements AutoCloseable {
             new Table("temporary_workout_counter", "next_id")
     };
 
+    // All other tables retain their original wire layout.
+    private static final Table[] TABLES = versionTwo();
+
+    private static Table[] versionTwo() {
+        Table[] tables = V1.clone();
+        for (int i = 0; i < tables.length; i++) {
+            Table table = tables[i];
+            if (table.workout()) {
+                tables[i] = new Table(table.name, String.join(",", table.columns) + ",session_id,source_type");
+            }
+        }
+        return tables;
+    }
+
     private static final class Table {
         final String name;
         final String[] columns;
@@ -55,8 +69,12 @@ final class JournalBackup implements AutoCloseable {
             projection = name.equals("workout_drafts") ? (columns + ",clock_boot,clock_elapsed").split(",") : this.columns;
         }
 
+        boolean workout() {
+            return name.equals("check_ins") || name.equals("workout_drafts");
+        }
+
         Cursor rows(SQLiteDatabase db) {
-            return db.query(name, projection, null, null, null, null, null);
+            return db.query(name, projection, null, null, null, null, name.equals("check_ins") ? "rowid" : null);
         }
     }
 
@@ -135,7 +153,8 @@ final class JournalBackup implements AutoCloseable {
         try (DigestInputStream digest = new DigestInputStream(new BufferedInputStream(new FileInputStream(source)), hash);
              DataInputStream in = new DataInputStream(digest)) {
             if (in.readInt() != MAGIC) throw new IOException("Wrong backup format");
-            if (in.readInt() != VERSION) throw new UnsupportedVersion();
+            int version = in.readInt();
+            if (version != 1 && version != VERSION) throw new UnsupportedVersion();
             long createdAt = in.readLong();
             long sequence = in.readLong();
             File path = File.createTempFile("restore-", ".db", context.getCacheDir());
@@ -147,14 +166,22 @@ final class JournalBackup implements AutoCloseable {
                 try {
                     Store.createSchema(db);
                     db.delete("temporary_workout_counter", null, null);
-                    for (Table table : TABLES) {
+                    for (Table table : version == 1 ? V1 : TABLES) {
                         int count = in.readInt();
                         if (count < 0 || count > MAX_BYTES / 8) throw new IOException("Invalid row count");
                         for (int i = 0; i < count; i++) {
                             ContentValues row = new ContentValues();
                             for (String column : table.columns) readValue(in, column, row);
-                            BackupValidation.checkRow(table.name, row);
-                            db.insertOrThrow(table.name, null, row);
+                            if (version == 1 && table.workout()) {
+                                row.put("session_id", Journal.newSessionId());
+                                row.put("source_type", row.getAsLong("plan_id") < 0 ? "TEMPORARY" : "FIXED");
+                            }
+                            BackupValidation.checkRow(table.name, row, version);
+                            try {
+                                db.insertOrThrow(table.name, null, row);
+                            } catch (android.database.sqlite.SQLiteConstraintException duplicate) {
+                                throw new IOException("Invalid or duplicate record", duplicate);
+                            }
                         }
                     }
                     digest.on(false);
@@ -163,7 +190,7 @@ final class JournalBackup implements AutoCloseable {
                     if (!MessageDigest.isEqual(expected, hash.digest()) || in.read() != -1) {
                         throw new IOException("Invalid backup checksum or trailing data");
                     }
-                    BackupValidation.checkSnapshot(db, createdAt, sequence);
+                    BackupValidation.checkSnapshot(db, createdAt, sequence, version);
                     db.setTransactionSuccessful();
                 } finally {
                     db.endTransaction();
@@ -181,6 +208,10 @@ final class JournalBackup implements AutoCloseable {
 
     long count(String table) {
         return DatabaseUtils.queryNumEntries(staged, table);
+    }
+
+    long independentCards() {
+        return DatabaseUtils.queryNumEntries(staged, "plans", "days = 0");
     }
 
     void restore(Store store) {
@@ -225,7 +256,7 @@ final class JournalBackup implements AutoCloseable {
     private static boolean isText(String name) {
         switch (name) {
             case "day": case "name": case "direction": case "exercises": case "set_logs":
-            case "effective_from": case "effective_until": return true;
+            case "effective_from": case "effective_until": case "session_id": case "source_type": return true;
             default: return false;
         }
     }

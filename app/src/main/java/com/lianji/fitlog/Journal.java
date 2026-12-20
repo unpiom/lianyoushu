@@ -78,7 +78,15 @@ final class Journal {
         }
     }
 
+    enum Source { FIXED, FLEXIBLE, TEMPORARY }
+
+    static String newSessionId() {
+        return java.util.UUID.randomUUID().toString().replace("-", "");
+    }
+
     static final class Session {
+        final String sessionId;
+        final Source source;
         final LocalDate date;
         final Plan plan;
         final boolean done;
@@ -90,6 +98,18 @@ final class Journal {
         }
 
         Session(LocalDate date, Plan plan, boolean done, Long durationSeconds, List<SetLog> sets) {
+            this(date, plan, done, durationSeconds, sets, null,
+                    plan.temporary ? Source.TEMPORARY : plan.days == 0 ? Source.FLEXIBLE : Source.FIXED);
+        }
+
+        static Session card(LocalDate day, Plan template) {
+            return new Session(day, template, false, null, Collections.emptyList(), null, Source.FLEXIBLE);
+        }
+
+        Session(LocalDate date, Plan plan, boolean done, Long durationSeconds, List<SetLog> sets,
+                String sessionId, Source source) {
+            this.sessionId = sessionId;
+            this.source = source;
             this.date = date;
             this.plan = plan;
             this.done = done;
@@ -128,14 +148,29 @@ final class Journal {
         final long setStartedAt;
         final int activeExerciseIndex;
         final WorkoutClock clock;
+        final String sessionId;
+        final Source source;
 
         static WorkoutDraft start(LocalDate date, Plan plan, WorkoutClock clock) {
-            return new WorkoutDraft(date, plan, clock.time, DEFAULT_REST_SECONDS, 0, Collections.emptyList(),
-                    plan.exercises.isEmpty() ? 0 : clock.time, 0, clock);
+            return start(new Session(date, plan, false), clock);
+        }
+
+        static WorkoutDraft start(Session session, WorkoutClock clock) {
+            return new WorkoutDraft(session.date, session.plan, clock.time, DEFAULT_REST_SECONDS, 0,
+                    Collections.emptyList(), session.plan.exercises.isEmpty() ? 0 : clock.time, 0, clock,
+                    newSessionId(), session.source);
         }
 
         WorkoutDraft(LocalDate date, Plan plan, long startedAt, int restSeconds, long restUntil, List<SetLog> sets,
                      long setStartedAt, int activeExerciseIndex, WorkoutClock clock) {
+            this(date, plan, startedAt, restSeconds, restUntil, sets, setStartedAt, activeExerciseIndex, clock,
+                    newSessionId(), plan.temporary ? Source.TEMPORARY : plan.days == 0 ? Source.FLEXIBLE : Source.FIXED);
+        }
+
+        WorkoutDraft(LocalDate date, Plan plan, long startedAt, int restSeconds, long restUntil, List<SetLog> sets,
+                     long setStartedAt, int activeExerciseIndex, WorkoutClock clock, String sessionId, Source source) {
+            this.sessionId = sessionId;
+            this.source = source;
             this.date = date;
             this.plan = plan;
             this.startedAt = startedAt;
@@ -152,7 +187,7 @@ final class Journal {
             WorkoutClock resumed = clock.resume(boot, elapsedNow, wallNow, lastEvent);
             if (resumed == clock) return this;
             return new WorkoutDraft(date, plan, startedAt, restSeconds, restUntil, sets, setStartedAt,
-                    activeExerciseIndex, resumed);
+                    activeExerciseIndex, resumed, sessionId, source);
         }
 
         boolean setRunning() {
@@ -167,7 +202,7 @@ final class Journal {
         WorkoutDraft startSet(int exerciseIndex, long elapsedNow) {
             if (setRunning() || !hasSetRemaining(exerciseIndex)) return this;
             return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, sets, clock.timeAt(elapsedNow),
-                    exerciseIndex, clock);
+                    exerciseIndex, clock, sessionId, source);
         }
 
         WorkoutDraft completeSet(Integer reps, Double loadKg, long elapsedNow) {
@@ -175,7 +210,7 @@ final class Journal {
             List<SetLog> updated = new ArrayList<>(sets);
             updated.add(new SetLog(activeExerciseIndex, reps, loadKg, setElapsedSeconds(elapsedNow)));
             long until = clock.timeAt(elapsedNow) + restSeconds * 1000L;
-            return new WorkoutDraft(date, plan, startedAt, restSeconds, until, updated, 0, activeExerciseIndex, clock);
+            return new WorkoutDraft(date, plan, startedAt, restSeconds, until, updated, 0, activeExerciseIndex, clock, sessionId, source);
         }
 
         WorkoutDraft undoSet() {
@@ -183,17 +218,17 @@ final class Journal {
             List<SetLog> updated = new ArrayList<>(sets);
             SetLog removed = updated.remove(updated.size() - 1);
             int exercise = setRunning() ? activeExerciseIndex : removed.exerciseIndex;
-            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, updated, setStartedAt, exercise, clock);
+            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, updated, setStartedAt, exercise, clock, sessionId, source);
         }
 
         WorkoutDraft skipRest() {
-            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, sets, setStartedAt, activeExerciseIndex, clock);
+            return new WorkoutDraft(date, plan, startedAt, restSeconds, 0, sets, setStartedAt, activeExerciseIndex, clock, sessionId, source);
         }
 
         WorkoutDraft changeRest(int seconds, long elapsedNow) {
             long now = clock.timeAt(elapsedNow);
             long until = restUntil > now ? now + seconds * 1000L : restUntil;
-            return new WorkoutDraft(date, plan, startedAt, seconds, until, sets, setStartedAt, activeExerciseIndex, clock);
+            return new WorkoutDraft(date, plan, startedAt, seconds, until, sets, setStartedAt, activeExerciseIndex, clock, sessionId, source);
         }
 
         long restRemainingSeconds(long elapsedNow) {
@@ -265,12 +300,12 @@ final class Journal {
             }
         }
         for (WorkoutDraft draft : drafts) {
-            if (draft.date.equals(date)) {
+            if (draft.date.equals(date) && (draft.source == Source.FIXED || sessions.containsKey(draft.plan.id))) {
                 sessions.put(draft.plan.id, new Session(date, draft.plan, false));
             }
         }
         for (Session checkIn : checkIns) {
-            if (checkIn.date.equals(date)) {
+            if (checkIn.date.equals(date) && (checkIn.source == Source.FIXED || sessions.containsKey(checkIn.plan.id))) {
                 sessions.put(checkIn.plan.id, checkIn);
             }
         }

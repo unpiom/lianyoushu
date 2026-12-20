@@ -31,7 +31,8 @@ import static com.lianji.fitlog.Ui.*;
 public final class WorkoutActivity extends Activity {
     static final String DATE = "workout_date";
     static final String PLAN = "workout_plan";
-    static final String TEMPORARY = "workout_temporary";
+    static final String SESSION = "workout_session";
+    static final String SOURCE = "workout_source";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -43,6 +44,7 @@ public final class WorkoutActivity extends Activity {
     private JournalTasks tasks;
     private LocalDate date;
     private long planId;
+    private String sessionId;
     private int savedExercise = -1;
     private int resumeId;
     private boolean ready;
@@ -64,6 +66,7 @@ public final class WorkoutActivity extends Activity {
         }
         date = LocalDate.parse(day);
         planId = getIntent().getLongExtra(PLAN, 0);
+        sessionId = state == null ? getIntent().getStringExtra(SESSION) : state.getString(SESSION);
         if (state != null) savedExercise = state.getInt("exercise", -1);
         ui = new Ui(this);
         Ui.configureWindow(getWindow());
@@ -74,12 +77,14 @@ public final class WorkoutActivity extends Activity {
         DesktopBallService.hideForApp();
         if (date == null) return;
         int request = ++resumeId;
-        tasks.read(store -> store.draft(date, planId), latest -> {
+        String expectedId = sessionId;
+        tasks.read(store -> store.draft(date, planId, expectedId), latest -> {
             if (request != resumeId) return;
             if (latest == null) {
                 finish();
                 return;
             }
+            sessionId = latest.sessionId;
             boolean first = draft == null;
             boolean changed = first || latest.startedAt != draft.startedAt || latest.clock.boot != draft.clock.boot
                     || latest.setStartedAt != draft.setStartedAt
@@ -109,6 +114,7 @@ public final class WorkoutActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putString(SESSION, sessionId);
         state.putInt("exercise", draft == null ? savedExercise : exerciseIndex);
         super.onSaveInstanceState(state);
     }
@@ -435,7 +441,7 @@ public final class WorkoutActivity extends Activity {
             }
             tasks.write(store -> store.finishWorkout(current, duration), () -> {
                 dialog.dismiss();
-                setResult(RESULT_OK, new Intent().putExtra(DATE, date.toString()).putExtra(TEMPORARY, current.plan.temporary));
+                setResult(RESULT_OK, new Intent().putExtra(DATE, date.toString()).putExtra(SOURCE, current.source.name()));
                 finish();
             });
         });
